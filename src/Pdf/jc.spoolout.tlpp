@@ -1,0 +1,1115 @@
+/*
+	Html2PDF (ADVPL/TLPP) - conversor de HTML e CSS para PDF 100% em ADVPL/TLPP, sem navegador.
+	Copyright (c) 2026 Julio | juliocbarros339@gmail.com
+	Licenca: MIT com Commons Clause (veja o arquivo LICENSE): uso livre, proibido vender.
+*/
+#include "TOTVS.CH"
+#include "tlpp-core.th"
+#include "FWPRINTSETUP.CH"
+#include "RPTDEF.CH"
+
+namespace jc.h2p
+
+/*/{Protheus.doc} SpoolOut
+Saida do conversor direto para o spool (FWMsPrinter), no lugar do arquivo PDF: o mesmo desenho do PdfOut (texto, linhas,
+retangulos, imagens, QR Code e codigo de barras), mas enviado a impressora escolhida no dialogo padrao do Protheus, igual aos
+relatorios FWMsPrinter. Tem os mesmos metodos que o Conversor chama no PdfOut.
+Aproximacoes (a impressora nao tem estes recursos): sem recorte (overflow:hidden), sem transparencia (mistura com o branco do
+papel), degrade em faixas, canto arredondado como retangulo reto, grupos (opacity) desenhados sem transparencia, imagem
+preparada pelo motor (.jci) e filtros de cor nao sao impressos.
+Texto das fontes do @font-face (Roboto etc.): a impressora so usa fonte instalada na estacao, entao cada trecho sai como imagem
+feita pelo Raster a partir do contorno da propria fonte (mesma forma, largura e peso do PDF), ver TxtRas. Texto girado, ou de fonte
+que nao deu para ler, sai com a fonte da impressora (Arial).
+@author Julio | juliocbarros339@gmail.com
+@since 12/12/2026
+/*/
+Class SpoolOut
+
+	Public Data nSc     As Numeric
+	Public Data oMet    As Object
+	Public Data nW      As Numeric
+	Public Data nH      As Numeric
+	Public Data nPg     As Numeric
+	Public Data cBase   As Character
+	Public Data nPaper  As Numeric
+	Public Data oPrn    As Object
+	Public Data nRes    As Numeric
+	Public Data nK      As Numeric
+	Public Data nFatFt  As Numeric
+	Public Data oFnt    As Object
+	Public Data lAberta As Logical
+	Public Data aTmp    As Array
+	Public Data aAvisos As Array
+	Public Data oRas    As Object
+	Public Data aRec    As Array
+	Public Data oTab    As Object
+	Public Data nPpu    As Numeric
+
+	Public Method New( oPrn, nRes ) Constructor
+	Public Method NewPage( nW, nH )
+	Public Method Fim()
+	Public Method Cmd( cC )
+	Public Method ClipOne( aCl ) As Character
+	Public Method ClipBegin( aCl )
+	Public Method ClipEnd( nN )
+	Public Method BeginForm()
+	Public Method EndForm() As Numeric
+	Public Method DrawForm( nFm, nAlpha )
+	Public Method Aviso( cMsg )
+	Public Method Un( nV ) As Numeric
+	Public Method EscBmp( cArq, aLin, nLarg ) As Logical
+	Public Method Bitmap( aLin, nLarg, nX, nY, nW, nH )
+	Public Method Limpa()
+	Public Method Cor( nClr, nAlpha ) As Numeric
+	Public Method Fonte( nFace, nSz ) As Object
+	Public Method Rec( nX, nY, nW, nH, nClr )
+	Public Method FillRect( nX, nY, nW, nH, nClr, aRad, nAlpha )
+	Public Method Gradient( nX, nY, nW, nH, aRad, aGr )
+	Public Method Line( nX1, nY1, nX2, nY2, nTh, nClr, cEst )
+	Public Method RoundStroke( nX, nY, nW, nH, aRad, nTh, nClr, cEst )
+	Public Method Palavra( nX, nY, cTxt, oFnt, nClr, nRot )
+	Public Method Fundo( nX, nY ) As Numeric
+	Public Method TabCor( nFg, nBg ) As Array
+	Public Method TxtRas( nX, nY, nW, nFace, nSz, nClr, cTxt, nWs ) As Logical
+	Public Method Text( nX, nY, nW, nFace, nSz, nClr, nDec, cTxt, nWs, nRot )
+	Public Method Image( nX, nY, nW, nH, cSrc )
+	Public Method QrCode( nX, nY, nW, nH, cTxt )
+	Public Method Barras( nX, nY, nW, nH, cDef )
+
+EndClass
+
+Method New( oPrn, nRes ) Class SpoolOut
+
+	If ValType(nRes) <> "N" .Or. nRes < 72
+		nRes := 72
+	EndIf
+
+	::oPrn    := oPrn
+	::nRes    := nRes
+	::nK      := nRes / 72
+	::nSc     := 1
+	::nW      := 595.276
+	::nH      := 841.89
+	::nPg     := 0
+	::cBase   := ""
+	::nPaper  := 9
+	::nFatFt  := 0.78
+	::oFnt    := JsonObject():New()
+	::lAberta := .F.
+	::aTmp    := {}
+	::aAvisos := {}
+	::oRas    := JsonObject():New()
+	::aRec    := {}
+	::oTab    := JsonObject():New()
+	// pixels por unidade do spool no bitmap do texto (3 a 72 dpi = 216 dpi; 1 a 300 dpi)
+	::nPpu    := Max(Round(216 / nRes, 0), 1)
+
+Return Self
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} NewPage
+Fecha a folha anterior e abre a seguinte; na primeira, ajusta papel e orientacao.
+/*/
+Method NewPage( nW, nH ) Class SpoolOut
+
+	If ::lAberta
+		::oPrn:EndPage()
+		::lAberta := .F.
+	EndIf
+	If ::nPg == 0
+		If nW > nH
+			::oPrn:SetLandscape()
+		Else
+			::oPrn:SetPortrait()
+		EndIf
+		::oPrn:SetPaperSize(::nPaper)
+		::oPrn:SetMargin(0, 0, 0, 0)
+	EndIf
+	::nW := nW
+	::nH := nH
+	::nPg++
+	::aRec := {}
+	::oPrn:StartPage()
+	::lAberta := .T.
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Fim
+Fecha a ultima folha aberta.
+/*/
+Method Fim() Class SpoolOut
+
+	If ::lAberta
+		::oPrn:EndPage()
+		::lAberta := .F.
+	EndIf
+
+Return Nil
+
+Method Cmd( cC ) Class SpoolOut
+Return Nil
+
+Method ClipOne( aCl ) Class SpoolOut
+Return ""
+
+Method ClipBegin( aCl ) Class SpoolOut
+Return Nil
+
+Method ClipEnd( nN ) Class SpoolOut
+Return Nil
+
+Method BeginForm() Class SpoolOut
+Return Nil
+
+Method EndForm() Class SpoolOut
+Return 0
+
+Method DrawForm( nFm, nAlpha ) Class SpoolOut
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Un
+Medida em pt para a unidade do spool (1/nRes de polegada), inteira (o spool arredonda as coordenadas).
+/*/
+Method Un( nV ) Class SpoolOut
+
+Return Round(nV * ::nK, 0)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Aviso
+Registra, uma vez, o que nao saiu na impressao.
+/*/
+Method Aviso( cMsg ) Class SpoolOut
+
+	If AScan(::aAvisos, cMsg) == 0
+		AAdd(::aAvisos, cMsg)
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Limpa
+Apaga os arquivos temporarios das imagens (chamar depois de imprimir).
+/*/
+Method Limpa() Class SpoolOut
+
+	Local nI := 0
+
+	For nI := 1 To Len(::aTmp)
+		FErase(::aTmp[nI], , .F.)
+	Next nI
+	::aTmp := {}
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Cor
+Cor do motor (BGR com opacidade nos bytes altos) para a cor da impressora, misturada com o branco do papel.
+/*/
+Method Cor( nClr, nAlpha ) Class SpoolOut
+
+	Local nC := Mod(Max(nClr, 0), 16777216)
+	Local nA := 1
+	Local nR := Mod(nC, 256)
+	Local nG := Mod(Int(nC / 256), 256)
+	Local nB := Int(nC / 65536)
+	Local nK := Int(Max(nClr, 0) / 16777216)
+
+	If nK > 0
+		nA := nK / 100
+	EndIf
+	If ValType(nAlpha) == "N"
+		nA := nA * nAlpha
+	EndIf
+	If nA < 0.995
+		nR := Round(255 - ((255 - nR) * nA), 0)
+		nG := Round(255 - ((255 - nG) * nA), 0)
+		nB := Round(255 - ((255 - nB) * nA), 0)
+	EndIf
+
+Return nR + (nG * 256) + (nB * 65536)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Fonte
+Fonte da impressora para a face do motor (1 a 4 Arial, 5 a 8 Times, 9 a 12 Courier; as de @font-face saem como imagem pelo
+TxtRas e so caem em Arial se a fonte nao puder ser lida, ou se o texto estiver girado) e o
+tamanho em pt. Os objetos ficam guardados para nao criar um por texto.
+/*/
+Method Fonte( nFace, nSz ) Class SpoolOut
+
+	Local cFam := "Arial"
+	Local nSub := 0
+	Local lNeg := .F.
+	Local lIt  := .F.
+	Local nAlt := Max(Round(nSz / ::nFatFt, 0), 1)
+	Local cK   := ""
+	Local cNeg := "0"
+	Local cIt  := "0"
+
+	If nFace >= 1 .And. nFace <= 12
+		nSub := Mod(nFace - 1, 4)
+		If nFace >= 9
+			cFam := "Courier New"
+		ElseIf nFace >= 5
+			cFam := "Times New Roman"
+		EndIf
+		lIt  := (nSub == 1 .Or. nSub == 3)
+		lNeg := (nSub >= 2)
+	ElseIf nFace > 12
+		lNeg := ::oMet:Ttf(nFace)[2]
+	EndIf
+	If lNeg
+		cNeg := "1"
+	EndIf
+	If lIt
+		cIt := "1"
+	EndIf
+	cK := cFam + "|" + cValToChar(nAlt) + "|" + cNeg + cIt
+	If .Not. ::oFnt:hasProperty(cK)
+		::oFnt[cK] := TFont():New(cFam, , -nAlt, .T., lNeg, , , , , .F., lIt)
+	EndIf
+
+Return ::oFnt[cK]
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Rec
+Retangulo cheio, sem contorno (coordenadas e tamanho em pt da folha).
+/*/
+Method Rec( nX, nY, nW, nH, nClr ) Class SpoolOut
+
+	Local oBr := Nil
+	Local nX0 := 0
+	Local nY0 := 0
+	Local nX1 := 0
+	Local nY1 := 0
+
+	If nW <= 0 .Or. nH <= 0
+		Return Nil
+	EndIf
+	// o spool trabalha em unidades inteiras: arredonda as bordas e nunca deixa a caixa sumir (minimo uma unidade)
+	nX0 := Round(nX * ::nK, 0)
+	nY0 := Round(nY * ::nK, 0)
+	nX1 := Round((nX + nW) * ::nK, 0)
+	nY1 := Round((nY + nH) * ::nK, 0)
+	// guarda a caixa (com o branco tambem): o texto que vem depois usa a cor do fundo que esta embaixo dele
+	If Len(::aRec) >= 800
+		ADel(::aRec, 1)
+		ASize(::aRec, 799)
+	EndIf
+	AAdd(::aRec, {nX0, nY0, nX1, nY1, nClr})
+	// papel branco: nao desenha
+	If nClr == 16777215
+		Return Nil
+	EndIf
+	If nX1 <= nX0
+		nX1 := nX0 + 1
+	EndIf
+	If nY1 <= nY0
+		nY1 := nY0 + 1
+	EndIf
+	oBr := TBrush():New(, nClr)
+	::oPrn:FillRect({nY0, nX0, nY1, nX1}, oBr)
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} FillRect
+Fundo de uma caixa (canto arredondado vira reto; transparencia vira mistura com o branco).
+/*/
+Method FillRect( nX, nY, nW, nH, nClr, aRad, nAlpha ) Class SpoolOut
+
+	::Rec(nX, nY, nW, nH, ::Cor(nClr, nAlpha))
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Gradient
+Degrade linear em faixas (angulos de 0, 90, 180 e 270 graus); os demais saem com a primeira cor.
+/*/
+Method Gradient( nX, nY, nW, nH, aRad, aGr ) Class SpoolOut
+
+	Local aSt   := {}
+	Local nAng  := 180
+	Local nN    := 24
+	Local nI    := 0
+	Local nPos  := 0
+	Local nC1   := 0
+	Local nC2   := 0
+	Local nJ    := 0
+	Local nT    := 0
+	Local nR    := 0
+	Local nG    := 0
+	Local nB    := 0
+	Local lVert := .T.
+	Local lRev  := .F.
+
+	If ValType(aGr) <> "A" .Or. Len(aGr) < 2 .Or. ValType(aGr[2]) <> "A" .Or. Len(aGr[2]) == 0
+		Return Nil
+	EndIf
+	nAng := aGr[1]
+	aSt  := aGr[2]
+	If Len(aSt) == 1 .Or. .Not. (nAng == 0 .Or. nAng == 90 .Or. nAng == 180 .Or. nAng == 270)
+		::Rec(nX, nY, nW, nH, ::Cor(aSt[1][1], Nil))
+		::Aviso("degrade em angulo diferente de 0/90/180/270 sai com a primeira cor")
+		Return Nil
+	EndIf
+	// 180 = de cima para baixo; 0 = de baixo para cima; 90 = da esquerda para a direita; 270 = da direita para a esquerda
+	lVert := (nAng == 180 .Or. nAng == 0)
+	lRev  := (nAng == 0 .Or. nAng == 270)
+	For nI := 1 To nN
+		nPos := (nI - 0.5) / nN
+		If lRev
+			nPos := 1 - nPos
+		EndIf
+		nJ := 1
+		While nJ < Len(aSt) - 1 .And. nPos > aSt[nJ + 1][2]
+			nJ++
+		EndDo
+		nC1 := ::Cor(aSt[nJ][1], Nil)
+		nC2 := ::Cor(aSt[nJ + 1][1], Nil)
+		nT  := 0
+		If aSt[nJ + 1][2] > aSt[nJ][2]
+			nT := Min(Max((nPos - aSt[nJ][2]) / (aSt[nJ + 1][2] - aSt[nJ][2]), 0), 1)
+		EndIf
+		nR := Round(Mod(nC1, 256) + ((Mod(nC2, 256) - Mod(nC1, 256)) * nT), 0)
+		nG := Round(Mod(Int(nC1 / 256), 256) + ((Mod(Int(nC2 / 256), 256) - Mod(Int(nC1 / 256), 256)) * nT), 0)
+		nB := Round(Int(nC1 / 65536) + ((Int(nC2 / 65536) - Int(nC1 / 65536)) * nT), 0)
+		If lVert
+			::Rec(nX, nY + ((nI - 1) * nH / nN), nW, (nH / nN) + 0.3, nR + (nG * 256) + (nB * 65536))
+		Else
+			::Rec(nX + ((nI - 1) * nW / nN), nY, (nW / nN) + 0.3, nH, nR + (nG * 256) + (nB * 65536))
+		EndIf
+	Next nI
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Line
+Segmento com espessura nTh pt; tracejado e pontilhado viram pequenos tracos.
+/*/
+Method Line( nX1, nY1, nX2, nY2, nTh, nClr, cEst ) Class SpoolOut
+
+	Local nCor  := ::Cor(nClr, Nil)
+	Local nLen  := Sqrt(((nX2 - nX1) ^ 2) + ((nY2 - nY1) ^ 2))
+	Local nDash := 0
+	Local nGap  := 0
+	Local nPos  := 0
+	Local nEnd  := 0
+	Local lHor  := (Abs(nY2 - nY1) < 0.001)
+	Local lVer  := (Abs(nX2 - nX1) < 0.001)
+	Local cPx   := ""
+
+	If nLen <= 0 .Or. nTh <= 0
+		Return Nil
+	EndIf
+	If cEst == "dashed"
+		nDash := Max(nTh * 3, 2)
+		nGap  := nDash
+	ElseIf cEst == "dotted"
+		nDash := Max(nTh, 1)
+		nGap  := Max(nTh * 2, 2)
+	EndIf
+	If lHor .Or. lVer
+		// o spool nao aceita espessura grande no Line: linha reta vira retangulo cheio (a mesma area do traco do PDF)
+		If nDash <= 0
+			nDash := nLen
+			nGap  := 0
+		EndIf
+		While nPos < nLen
+			nEnd := Min(nPos + nDash, nLen)
+			If lHor
+				::Rec(Min(nX1, nX2) + nPos, nY1 - (nTh / 2), nEnd - nPos, nTh, nCor)
+			Else
+				::Rec(nX1 - (nTh / 2), Min(nY1, nY2) + nPos, nTh, nEnd - nPos, nCor)
+			EndIf
+			nPos += nDash + nGap
+		EndDo
+		Return Nil
+	EndIf
+	// diagonal: segmento do spool, espessura limitada a 9 unidades
+	cPx := "-" + cValToChar(Min(Max(Round(nTh * 10 * ::nRes / 72, 0), 1), 9))
+	::oPrn:Line(::Un(nY1), ::Un(nX1), ::Un(nY2), ::Un(nX2), nCor, cPx)
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} RoundStroke
+Borda uniforme (arredondada): quatro segmentos retos.
+/*/
+Method RoundStroke( nX, nY, nW, nH, aRad, nTh, nClr, cEst ) Class SpoolOut
+
+	Local nHf := nTh / 2
+
+	::Line(nX, nY + nHf, nX + nW, nY + nHf, nTh, nClr, cEst)
+	::Line(nX, nY + nH - nHf, nX + nW, nY + nH - nHf, nTh, nClr, cEst)
+	::Line(nX + nHf, nY, nX + nHf, nY + nH, nTh, nClr, cEst)
+	::Line(nX + nW - nHf, nY, nX + nW - nHf, nY + nH, nTh, nClr, cEst)
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Palavra
+Um trecho de texto com a base em (nX, nY).
+/*/
+Method Palavra( nX, nY, cTxt, oFnt, nClr, nRot ) Class SpoolOut
+
+	Local nAng := 0
+
+	If Len(cTxt) == 0
+		Return Nil
+	EndIf
+	If ValType(nRot) == "N" .And. nRot <> 0
+		nAng := 270
+		If nRot == 90 .Or. nRot == 180
+			nAng := nRot
+		EndIf
+		::oPrn:Say(::Un(nY), ::Un(nX), cTxt, oFnt, , ::Cor(nClr, Nil), nAng)
+	Else
+		::oPrn:Say(::Un(nY), ::Un(nX), cTxt, oFnt, , ::Cor(nClr, Nil))
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Text
+Texto com a base em (nX, nY). Com espacamento de palavras (justificado) cada palavra sai na sua posicao; o espacamento de
+letras e a largura nW nao sao aplicados (a impressora usa a largura natural da fonte).
+/*/
+Method Text( nX, nY, nW, nFace, nSz, nClr, nDec, cTxt, nWs, nRot ) Class SpoolOut
+
+	Local oFnt := Nil
+	Local aPal := {}
+	Local nI   := 0
+	Local nPos := 0
+	Local nEsp := 0
+	Local nDx  := 0
+	Local nDy  := 0
+
+	If Len(cTxt) == 0
+		Return Nil
+	EndIf
+	If nFace > 12 .And. (ValType(nRot) == "U" .Or. nRot == 0)
+		If ::TxtRas(nX, nY, nW, nFace, nSz, nClr, cTxt, nWs)
+			If Mod(nDec, 2) == 1
+				::Line(nX, nY + (nSz * 0.12), nX + nW, nY + (nSz * 0.12), Max(nSz / 16, 0.4), nClr, "")
+			EndIf
+			Return Nil
+		EndIf
+	EndIf
+	oFnt := ::Fonte(nFace, nSz)
+	If ValType(nWs) == "N" .And. nWs > 0 .And. " " $ cTxt
+		aPal := StrTokArr2(cTxt, " ", .T.)
+		nEsp := ::oMet:LargTxt(" ", nFace, nSz) + nWs
+		nPos := 0
+		For nI := 1 To Len(aPal)
+			If ValType(nRot) == "N" .And. nRot <> 0
+				nDx := 0
+				nDy := 0
+				If nRot == 90
+					nDy := nPos
+				ElseIf nRot == 180
+					nDx := -nPos
+				Else
+					nDy := -nPos
+				EndIf
+				::Palavra(nX + nDx, nY + nDy, aPal[nI], oFnt, nClr, nRot)
+			Else
+				::Palavra(nX + nPos, nY, aPal[nI], oFnt, nClr, nRot)
+			EndIf
+			nPos += ::oMet:LargTxt(aPal[nI], nFace, nSz) + nEsp
+		Next nI
+	Else
+		::Palavra(nX, nY, cTxt, oFnt, nClr, nRot)
+	EndIf
+	If Mod(nDec, 2) == 1 .And. (ValType(nRot) == "U" .Or. nRot == 0)
+		::Line(nX, nY + (nSz * 0.12), nX + nW, nY + (nSz * 0.12), Max(nSz / 16, 0.4), nClr, "")
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Fundo
+Cor (do spool) da caixa mais recente que cobre o ponto (nX, nY) em pt; branco se nenhuma.
+/*/
+Method Fundo( nX, nY ) Class SpoolOut
+
+	Local nI := 0
+	Local nU := Round(nX * ::nK, 0)
+	Local nV := Round(nY * ::nK, 0)
+	Local aR := Nil
+
+	For nI := Len(::aRec) To 1 Step -1
+		aR := ::aRec[nI]
+		If nU >= aR[1] .And. nU < aR[3] .And. nV >= aR[2] .And. nV < aR[4]
+			Return aR[5]
+		EndIf
+	Next nI
+
+Return 16777215
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} TabCor
+Tabela de 256 niveis de cobertura em bytes BGR (de cBg a cFg), guardada por par de cores.
+/*/
+Method TabCor( nFg, nBg ) Class SpoolOut
+
+	Local cK  := cValToChar(nFg) + "|" + cValToChar(nBg)
+	Local aTb := {}
+	Local nI  := 0
+	Local nR  := 0
+	Local nG  := 0
+	Local nB  := 0
+
+	If ::oTab:hasProperty(cK)
+		Return ::oTab[cK]
+	EndIf
+	For nI := 0 To 255
+		nR := Round(Mod(nBg, 256) + ((Mod(nFg, 256) - Mod(nBg, 256)) * nI / 255), 0)
+		nG := Round(Mod(Int(nBg / 256), 256) + ((Mod(Int(nFg / 256), 256) - Mod(Int(nBg / 256), 256)) * nI / 255), 0)
+		nB := Round(Int(nBg / 65536) + ((Int(nFg / 65536) - Int(nBg / 65536)) * nI / 255), 0)
+		AAdd(aTb, Chr(nB) + Chr(nG) + Chr(nR))
+	Next nI
+	::oTab[cK] := aTb
+
+Return aTb
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} TxtRas
+Texto de fonte de @font-face (ex.: Roboto) desenhado como imagem: cada letra vem do contorno da propria fonte (Raster), nas
+mesmas posicoes que o PDF usa (avanco em pixel inteiro, espacamento de palavras e de letras), com a cor do fundo que esta
+embaixo. A imagem sai em 288 a 300 dpi na caixa do texto. .F. se nao deu (a fonte nao foi lida): o texto sai com a fonte
+da impressora.
+Rapido: cada letra (forma, tamanho, cor e fundo) vira linhas de bytes uma vez so e a imagem e montada juntando essas linhas;
+so quando duas letras se tocam (tinta sobre tinta) o texto e somado ponto a ponto.
+/*/
+Method TxtRas( nX, nY, nW, nFace, nSz, nClr, cTxt, nWs ) Class SpoolOut
+
+	Local oRas  := Nil
+	Local aTtf  := ::oMet:Ttf(nFace)
+	Local cFc   := cValToChar(nFace)
+	Local nPpu  := ::nPpu
+	Local nS    := 0
+	Local nDil  := 0
+	Local nPm   := ::oMet:PtAvanco(nFace, nSz)
+	Local nNat  := ::oMet:LargTxt(cTxt, nFace, nSz)
+	Local nTc   := 0
+	Local nPen  := 0
+	Local aMk   := {}
+	Local nI    := 0
+	Local nK    := 0
+	Local nC    := 0
+	Local nG    := 0
+	Local aM    := Nil
+	Local nTopo := 999999
+	Local nBase := -999999
+	Local nEsq  := 999999
+	Local nDir  := -999999
+	Local nUx   := 0
+	Local nUy   := 0
+	Local nUw   := 0
+	Local nUh   := 0
+	Local nPw   := 0
+	Local nPh   := 0
+	Local nOx   := 0
+	Local nBy   := 0
+	Local nGx   := 0
+	Local nLin  := 0
+	Local nCol  := 0
+	Local nV    := 0
+	Local nBg   := 16777215
+	Local nFg   := ::Cor(nClr, Nil)
+	Local aTb   := {}
+	Local cArq  := ""
+	Local nH    := 0
+	Local nSzB  := 0
+	Local nPad  := 0
+	Local cHd   := ""
+	Local cLn   := ""
+	Local cPre  := ""
+	Local nDx   := 0
+	Local lSobre := .F.
+	Local nFimAnt := -999999
+	Local cBr   := ""
+	Local cBrR  := ""
+	Local nCur  := 0
+	Local nGap  := 0
+	Local nMr   := 0
+	Local aGr   := Nil
+	Local nN    := 0
+	Local aCl   := {}
+	Local aWd   := {}
+	Local aTp   := {}
+	Local aNr   := {}
+	Local aRw   := {}
+	Local aCv   := {}
+	Local cChv  := ""
+
+	If Len(cTxt) == 0 .Or. ValType(aTtf) <> "A" .Or. Len(aTtf[1]:cBin) < 200
+		Return .F.
+	EndIf
+	If .Not. ::oRas:hasProperty(cFc)
+		::oRas[cFc] := jc.h2p.Raster():New(aTtf[1]:cBin)
+	EndIf
+	oRas := ::oRas[cFc]
+	If .Not. oRas:lOk
+		Return .F.
+	EndIf
+	nS := (nSz * nPpu * ::nK) / oRas:nUpm
+	// negrito sintetico: cada borda avanca (tamanho / 60) pt, como o contorno do PDF
+	If aTtf[2]
+		nDil := (nSz / 60) * nPpu * ::nK
+	EndIf
+	If Abs(nW - nNat) > 0.05 .And. (ValType(nWs) <> "N" .Or. nWs <= 0)
+		nTc := (nW - nNat) / Len(cTxt)
+	EndIf
+	// posicao (pt, desde nX) e mascara de cada letra
+	nPen := 0
+	For nI := 1 To Len(cTxt)
+		nC := Asc(SubStr(cTxt, nI, 1))
+		If nC >= 32
+			If nC <> 32
+				nG := oRas:Gid(JcSplUni(nC))
+				If nG > 0
+					aM := oRas:Mascara(nG, nS, nDil)
+					If aM[2] > 0
+						JcSplAp(aM)
+						nDx := Round(nPen * nPpu * ::nK, 0)
+						AAdd(aMk, {aM, nDx, nG})
+						nTopo := Min(nTopo, aM[5])
+						nBase := Max(nBase, aM[5] + aM[3])
+						nEsq  := Min(nEsq, nDx + aM[4] + aM[6] - 1)
+						nDir  := Max(nDir, nDx + aM[4] + aM[7])
+						// tinta sobre tinta: a letra comeca antes do fim da anterior
+						If nDx + aM[4] + aM[6] - 1 < nFimAnt
+							lSobre := .T.
+						EndIf
+						nFimAnt := nDx + aM[4] + aM[7]
+					EndIf
+				EndIf
+			EndIf
+			nPen += (Round(::oMet:Larg(nFace, nC) * nPm / 750, 0) * 0.75) + nTc
+			If nC == 32 .And. ValType(nWs) == "N" .And. nWs > 0
+				nPen += nWs
+			EndIf
+		EndIf
+	Next nI
+	If Len(aMk) == 0
+		Return .T.
+	EndIf
+	// caixa da imagem em unidades do spool (pixels = unidades * nPpu), com a origem do texto num pixel inteiro
+	nUx := Round(nX * ::nK, 0) + JcSplFd(nEsq - 1, nPpu)
+	nUy := Round(nY * ::nK, 0) + JcSplFd(nTopo - 1, nPpu)
+	nOx := (Round(nX * ::nK, 0) - nUx) * nPpu
+	nBy := (Round(nY * ::nK, 0) - nUy) * nPpu
+	nUw := Int((nOx + nDir + 1 + nPpu - 1) / nPpu) + 1
+	nUh := Int((nBy + nBase + 1 + nPpu - 1) / nPpu) + 1
+	nPw := nUw * nPpu
+	nPh := nUh * nPpu
+	If nPw * nPh > 6000000
+		Return .F.
+	EndIf
+	nBg  := ::Fundo(nX + (nNat / 2), nY - (nSz * 0.3))
+	aTb  := ::TabCor(nFg, nBg)
+	cBr  := aTb[1]
+	cArq := "/spool/jch2p_spl_" + cValToChar(ThreadId()) + "_" + cValToChar(Len(::aTmp) + 1) + ".bmp"
+	nH := FCreate(cArq)
+	If nH < 0
+		Return .F.
+	EndIf
+	nPad := Mod(4 - Mod(nPw * 3, 4), 4)
+	nSzB := 54 + ((nPw * 3) + nPad) * nPh
+	cHd  := "BM" + JcSplL4(nSzB) + JcSplL4(0) + JcSplL4(54) + JcSplL4(40) + JcSplL4(nPw) + JcSplL4(nPh) + Chr(1) + Chr(0) + Chr(24) + Chr(0)
+	cHd  += JcSplL4(0) + JcSplL4(nSzB - 54) + JcSplL4(2835) + JcSplL4(2835) + JcSplL4(0) + JcSplL4(0)
+	FWrite(nH, cHd)
+	cPre := Replicate(Chr(0), nPad)
+	cBrR := Replicate(cBr, nPw) + cPre
+	If lSobre
+		// letras que se tocam: soma a cobertura ponto a ponto
+		aCv := Array(nPh)
+		For nLin := 1 To nPh
+			aCv[nLin] := Array(nPw)
+			AFill(aCv[nLin], 0)
+		Next nLin
+		For nI := 1 To Len(aMk)
+			aM  := aMk[nI][1]
+			nGx := nOx + aMk[nI][2] + aM[4]
+			For nLin := 1 To aM[3]
+				nV := nBy + aM[5] + nLin
+				If nV >= 1 .And. nV <= nPh
+					For nCol := 1 To aM[2]
+						nC := aM[1][nLin][nCol]
+						If nC > 0
+							nK := nGx + nCol
+							If nK >= 1 .And. nK <= nPw
+								aCv[nV][nK] += nC
+							EndIf
+						EndIf
+					Next nCol
+				EndIf
+			Next nLin
+		Next nI
+		For nLin := nPh To 1 Step -1
+			cLn := ""
+			For nCol := 1 To nPw
+				nV := aCv[nLin][nCol]
+				If nV > 255
+					nV := 255
+				EndIf
+				cLn += aTb[nV + 1]
+			Next nCol
+			FWrite(nH, cLn + cPre)
+		Next nLin
+	Else
+		// letras separadas: cada linha da imagem e a juncao das linhas ja prontas de cada letra
+		For nI := 1 To Len(aMk)
+			aM   := aMk[nI][1]
+			cChv := "G" + cValToChar(aMk[nI][3]) + "|" + cValToChar(Round(nS * 100000, 0)) + "|" + cValToChar(Round(nDil * 1000, 0)) + "|" + cValToChar(nFg) + "|" + cValToChar(nBg)
+			If .Not. ::oTab:hasProperty(cChv)
+				aGr := {}
+				For nLin := 1 To aM[3]
+					cLn := ""
+					For nCol := aM[6] To aM[7]
+						cLn += aTb[aM[1][nLin][nCol] + 1]
+					Next nCol
+					AAdd(aGr, cLn)
+				Next nLin
+				::oTab[cChv] := aGr
+			EndIf
+			aMk[nI][3] := ::oTab[cChv]
+		Next nI
+		// dados de cada letra em listas paralelas (acesso simples dentro do laco das linhas)
+		nN := Len(aMk)
+		aCl := Array(nN)
+		aWd := Array(nN)
+		aTp := Array(nN)
+		aNr := Array(nN)
+		aRw := Array(nN)
+		For nI := 1 To nN
+			aM := aMk[nI][1]
+			aCl[nI] := nOx + aMk[nI][2] + aM[4] + aM[6]
+			aWd[nI] := aM[7] - aM[6] + 1
+			aTp[nI] := nBy + aM[5]
+			aNr[nI] := aM[3]
+			aRw[nI] := aMk[nI][3]
+		Next nI
+		For nLin := nPh To 1 Step -1
+			If nLin < nBy + nTopo + 1 .Or. nLin > nBy + nBase
+				FWrite(nH, cBrR)
+				Loop
+			EndIf
+			// so as letras que tem tinta nesta linha; o resto vira espaco em branco
+			nCur := 1
+			For nI := 1 To nN
+				nMr := nLin - aTp[nI]
+				If nMr >= 1 .And. nMr <= aNr[nI]
+					nGap := aCl[nI] - nCur
+					If nGap > 0
+						FWrite(nH, Replicate(cBr, nGap))
+					EndIf
+					FWrite(nH, aRw[nI][nMr])
+					nCur := aCl[nI] + aWd[nI]
+				EndIf
+			Next nI
+			If nPw - nCur + 1 > 0
+				FWrite(nH, Replicate(cBr, nPw - nCur + 1))
+			EndIf
+			If nPad > 0
+				FWrite(nH, cPre)
+			EndIf
+		Next nLin
+	EndIf
+	FClose(nH)
+	AAdd(::aTmp, cArq)
+	::oPrn:SayBitmap(nUy, nUx, cArq, nUw, nUh)
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcSplAp
+Acrescenta a mascara de glifo as colunas da primeira e da ultima coluna com tinta (posicoes 6 e 7), uma vez so.
+/*/
+Static Function JcSplAp(aM)
+
+	Local nLin := 0
+	Local nCol := 0
+	Local nC1  := 999999
+	Local nC2  := 0
+
+	If Len(aM) >= 7
+		Return Nil
+	EndIf
+	For nLin := 1 To aM[3]
+		For nCol := 1 To aM[2]
+			If aM[1][nLin][nCol] > 0
+				If nCol < nC1
+					nC1 := nCol
+				EndIf
+				If nCol > nC2
+					nC2 := nCol
+				EndIf
+			EndIf
+		Next nCol
+	Next nLin
+	If nC2 == 0
+		nC1 := 1
+		nC2 := 1
+	EndIf
+	AAdd(aM, nC1)
+	AAdd(aM, nC2)
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcSplFd
+Piso da divisao nA / nB (nB > 0), tambem para negativos.
+/*/
+Static Function JcSplFd(nA, nB)
+
+	Local nQ := Int(nA / nB)
+
+	If nA < 0 .And. (nQ * nB) <> nA
+		nQ--
+	EndIf
+
+Return nQ
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcSplUni
+Codigo Unicode do caractere Windows-1252 nC.
+/*/
+Static Function JcSplUni(nC)
+
+	Local aEsp := {8364, 0, 8218, 402, 8222, 8230, 8224, 8225, 710, 8240, 352, 8249, 338, 0, 381, 0, 0, 8216, 8217, 8220, 8221, 8226, 8211, 8212, 732, 8482, 353, 8250, 339, 0, 382, 376}
+
+	If nC >= 128 .And. nC <= 159
+		Return aEsp[nC - 127]
+	EndIf
+
+Return nC
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Image
+Imagem de arquivo (JPG, PNG, BMP) ou data: URI; vira arquivo temporario quando vem embutida.
+/*/
+Method Image( nX, nY, nW, nH, cSrc ) Class SpoolOut
+
+	Local cArq := ""
+	Local cBin := ""
+	Local cExt := ""
+	Local nP   := 0
+
+	If nW <= 0 .Or. nH <= 0 .Or. Len(cSrc) == 0
+		Return Nil
+	EndIf
+	If Left(cSrc, 5) == "FLT0;" .Or. Left(cSrc, 5) == "FLT1;" .Or. Lower(Right(cSrc, 4)) == ".jci"
+		::Aviso("imagem com filtro ou preparada pelo motor nao e impressa")
+		Return Nil
+	EndIf
+	If Left(cSrc, 5) == "data:"
+		nP := At("base64,", cSrc)
+		If nP == 0
+			Return Nil
+		EndIf
+		cBin := Decode64(SubStr(cSrc, nP + 7))
+		If Len(cBin) < 12
+			Return Nil
+		EndIf
+		If Asc(SubStr(cBin, 1, 1)) == 255 .And. Asc(SubStr(cBin, 2, 1)) == 216
+			cExt := ".jpg"
+		ElseIf SubStr(cBin, 2, 3) == "PNG"
+			cExt := ".png"
+		ElseIf Left(cBin, 2) == "BM"
+			cExt := ".bmp"
+		Else
+			::Aviso("imagem embutida em formato nao impresso")
+			Return Nil
+		EndIf
+		cArq := "/spool/jch2p_spl_" + cValToChar(ThreadId()) + "_" + cValToChar(Len(::aTmp) + 1) + cExt
+		If .Not. MemoWrite(cArq, cBin)
+			Return Nil
+		EndIf
+		AAdd(::aTmp, cArq)
+	ElseIf File(cSrc)
+		cArq := cSrc
+	ElseIf File(::cBase + cSrc)
+		cArq := ::cBase + cSrc
+	ElseIf File(::cBase + Lower(cSrc))
+		cArq := ::cBase + Lower(cSrc)
+	Else
+		Return Nil
+	EndIf
+	::oPrn:SayBitmap(::Un(nY), ::Un(nX), cArq, ::Un(nW), ::Un(nH))
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} EscBmp
+Grava um BMP de 24 bits (preto e branco) a partir de uma lista de linhas: cada linha e um texto de "0" (branco) e "1" (preto),
+um caractere por pixel. Devolve .T. se gravou.
+/*/
+Method EscBmp( cArq, aLin, nLarg ) Class SpoolOut
+
+	Local nH    := 0
+	Local nAlt  := Len(aLin)
+	Local nRow  := 0
+	Local nPad  := Mod(4 - Mod(nLarg * 3, 4), 4)
+	Local nSz   := 54 + ((nLarg * 3) + nPad) * nAlt
+	Local cHd   := ""
+	Local cLn   := ""
+	Local nI    := 0
+	Local cPre  := ""
+
+	nH := FCreate(cArq)
+	If nH < 0
+		Return .F.
+	EndIf
+	cHd := "BM" + JcSplL4(nSz) + JcSplL4(0) + JcSplL4(54) + JcSplL4(40) + JcSplL4(nLarg) + JcSplL4(nAlt) + Chr(1) + Chr(0) + Chr(24) + Chr(0)
+	cHd += JcSplL4(0) + JcSplL4(nSz - 54) + JcSplL4(2835) + JcSplL4(2835) + JcSplL4(0) + JcSplL4(0)
+	FWrite(nH, cHd)
+	cPre := Replicate(Chr(0), nPad)
+	For nRow := nAlt To 1 Step -1
+		cLn := ""
+		For nI := 1 To nLarg
+			If SubStr(aLin[nRow], nI, 1) == "1"
+				cLn += Chr(0) + Chr(0) + Chr(0)
+			Else
+				cLn += Chr(255) + Chr(255) + Chr(255)
+			EndIf
+		Next nI
+		FWrite(nH, cLn + cPre)
+	Next nRow
+	FClose(nH)
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcSplL4
+Inteiro de 4 bytes little-endian.
+/*/
+Static Function JcSplL4(nV)
+
+Return Chr(Mod(nV, 256)) + Chr(Mod(Int(nV / 256), 256)) + Chr(Mod(Int(nV / 65536), 256)) + Chr(Mod(Int(nV / 16777216), 256))
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Bitmap
+Imprime um bitmap preto e branco (BMP temporario) na caixa dada: a impressora escala a imagem inteira, entao as proporcoes das
+barras e dos modulos do QR Code se mantem (sem arredondar cada barra).
+/*/
+Method Bitmap( aLin, nLarg, nX, nY, nW, nH ) Class SpoolOut
+
+	Local cArq := "/spool/jch2p_spl_" + cValToChar(ThreadId()) + "_" + cValToChar(Len(::aTmp) + 1) + ".bmp"
+
+	If .Not. ::EscBmp(cArq, aLin, nLarg)
+		::Aviso("nao gravou o bitmap temporario do codigo")
+		Return Nil
+	EndIf
+	AAdd(::aTmp, cArq)
+	::oPrn:SayBitmap(::Un(nY), ::Un(nX), cArq, Max(::Un(nW), 1), Max(::Un(nH), 1))
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} QrCode
+QR Code (ou codigo de barras "BAR;...") como bitmap.
+/*/
+Method QrCode( nX, nY, nW, nH, cTxt ) Class SpoolOut
+
+	Local oQ   := Nil
+	Local aMt  := Nil
+	Local nN   := 0
+	Local nTot := 0
+	Local nS   := 0
+	Local nX0  := 0
+	Local nY0  := 0
+	Local nR   := 0
+	Local nC   := 0
+	Local nQz  := 4
+	Local cDad := cTxt
+	Local nPx  := 6
+	Local aLin := {}
+	Local cLn  := ""
+	Local nK   := 0
+
+	If Left(cTxt, 4) == "BAR;"
+		::Barras(nX, nY, nW, nH, cTxt)
+		Return Nil
+	EndIf
+	If Left(cTxt, 4) == "QRN;"
+		nQz  := 0
+		cDad := SubStr(cTxt, 5)
+	EndIf
+	oQ  := QrEnc():New()
+	aMt := oQ:Encode(cDad)
+	If .Not. (ValType(aMt) == "A") .Or. nW <= 0 .Or. nH <= 0
+		Return Nil
+	EndIf
+	nN   := Len(aMt)
+	nTot := nN + (2 * nQz)
+	nS   := Min(nW, nH) / nTot
+	nX0  := nX + ((nW - (nS * nTot)) / 2) + (nQz * nS)
+	nY0  := nY + ((nH - (nS * nTot)) / 2) + (nQz * nS)
+	For nR := 1 To nN
+		cLn := ""
+		For nC := 1 To nN
+			If aMt[nR][nC] == 1
+				cLn += Replicate("1", nPx)
+			Else
+				cLn += Replicate("0", nPx)
+			EndIf
+		Next nC
+		For nK := 1 To nPx
+			AAdd(aLin, cLn)
+		Next nK
+	Next nR
+	::Bitmap(aLin, nN * nPx, nX0, nY0, nS * nN, nS * nN)
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Barras
+Codigo de barras (desenho "BAR;..." do parser) ajustado a caixa, como bitmap.
+/*/
+Method Barras( nX, nY, nW, nH, cDef ) Class SpoolOut
+
+	Local aD   := StrTokArr(cDef, ";")
+	Local aTm  := {}
+	Local cMod := ""
+	Local nPas := 0
+	Local nAlt := 0
+	Local nS   := 0
+	Local nX0  := 0
+	Local nY0  := 0
+	Local nI   := 0
+	Local nPx  := 3
+	Local cLn  := ""
+	Local aLin := {}
+	Local nL   := 0
+	Local nHp  := 20
+
+	If Len(aD) < 10 .Or. nW <= 0 .Or. nH <= 0
+		Return Nil
+	EndIf
+	aTm := {Val(aD[9]), Val(aD[10])}
+	If aTm[1] <= 0 .Or. aTm[2] <= 0
+		Return Nil
+	EndIf
+	cMod := aD[2]
+	nS   := Min(nW / aTm[1], nH / aTm[2])
+	nPas := Val(aD[3]) * nS
+	nAlt := Val(aD[4]) * nS
+	nX0  := nX + ((nW - (aTm[1] * nS)) / 2) + (Val(aD[5]) * nS)
+	nY0  := nY + ((nH - (aTm[2] * nS)) / 2) + (Val(aD[6]) * nS)
+	For nI := 1 To Len(cMod)
+		If SubStr(cMod, nI, 1) == "1"
+			cLn += Replicate("1", nPx)
+		Else
+			cLn += Replicate("0", nPx)
+		EndIf
+	Next nI
+	For nL := 1 To nHp
+		AAdd(aLin, cLn)
+	Next nL
+	::Bitmap(aLin, Len(cMod) * nPx, nX0, nY0, Len(cMod) * nPas, nAlt)
+
+Return Nil

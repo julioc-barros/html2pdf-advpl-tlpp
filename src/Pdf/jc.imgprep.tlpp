@@ -33,6 +33,7 @@ Class ImgPrep
 	Public Data nLimB  As Numeric
 	Public Data nPrep  As Numeric
 	Public Data cErro  As Character
+	Public Data lOrig  As Logical
 
 	Public Method New( cDir ) Constructor
 	Public Method Sniff( cH ) As Array
@@ -55,6 +56,7 @@ Method New( cDir ) Class ImgPrep
 	EndIf
 	::nPrep := 0
 	::cErro := ""
+	::lOrig := .F.
 
 Return Self
 
@@ -175,6 +177,13 @@ Method Arquivo( cArq, cId ) Class ImgPrep
 	Local aSn   := {}
 	Local cJci := ""
 
+	If ::lOrig
+		// saida na impressora (SpoolOut): ela le o arquivo original; PNG com transparencia ela mistura com o branco
+		If nH >= 0
+			FClose(nH)
+		EndIf
+		Return cArq
+	EndIf
 	If nH < 0
 		Return cArq
 	EndIf

@@ -69,7 +69,7 @@ Class Conversor
 
 	Public Method New() Constructor
 	Public Method Converter( cHtml, cDir, cNome ) As Array
-	Public Method ConverterBytes( cHtml, cBase ) As Array
+	Public Method ConverterBytes( cHtml, cBase, oOut ) As Array
 	Public Method Decodifica( cTx, cModo ) As Character
 	Public Method CarregaTtf( oAut, oCa, cBase )
 	Public Method CarregaDeja( oCa ) As Numeric
@@ -506,9 +506,9 @@ Return "?"
 //---------------------------------------------------------------------------------------------------------------
 /*/{Protheus.doc} ConverterBytes
 HTML (CP-1252) para PDF 100% em memoria (Linux e Windows, zero I/O de disco, ideal para REST).
-Devolve {cErro, cPdfBytes, nPaginas}.
+Devolve {cErro, cPdfBytes, nPaginas}. Com oOut (SpoolOut) desenha na impressora em vez de montar o PDF: cPdfBytes volta vazio.
 /*/
-Method ConverterBytes( cHtml, cBase ) Class Conversor
+Method ConverterBytes( cHtml, cBase, oOut ) Class Conversor
 
 	Local oDom  := Dom():New()
 	Local oUA   := Sheet():New()
@@ -535,6 +535,10 @@ Method ConverterBytes( cHtml, cBase ) Class Conversor
 		If ::lImgUrl
 			// imagens http/https: baixadas (com cache) antes do layout e trocadas por arquivo local
 			oImg := ImgRemota():New()
+			If ValType(oOut) == "O"
+				// impressora (SpoolOut): imagens originais, sem o .jci do motor
+				oImg:oPrep:lOrig := .T.
+			EndIf
 			::nImgUrl := oImg:Prefetch(aRoot, cBase)
 			::cImgErr := oImg:oPrep:cErro
 			::nImgPrep := oImg:oPrep:nPrep
@@ -563,7 +567,13 @@ Method ConverterBytes( cHtml, cBase ) Class Conversor
 		nT2   := Seconds()
 		::nTotal := nH
 		::aStart := ::Pagina2(nH)
-		oPdf := PdfOut():New(::oMet)
+		If ValType(oOut) == "O"
+			oPdf := oOut
+			oPdf:oMet := ::oMet
+			oPdf:nPaper := ::nPaper
+		Else
+			oPdf := PdfOut():New(::oMet)
+		EndIf
 		oPdf:nSc := ::nSc
 		If ValType(cBase) == "C"
 			oPdf:cBase := cBase
@@ -573,7 +583,11 @@ Method ConverterBytes( cHtml, cBase ) Class Conversor
 			oPdf:NewPage(::nPgW, ::nPgH)
 			::PintaPg2(oPdf, nP)
 		Next nP
-		cPdf := oPdf:ToBytes()
+		If ValType(oOut) == "O"
+			oPdf:Fim()
+		Else
+			cPdf := oPdf:ToBytes()
+		EndIf
 	Recover Using oEx
 		cErro := "erro: " + oEx:Description + " | " + Left(oEx:ErrorStack, 400)
 	End Sequence

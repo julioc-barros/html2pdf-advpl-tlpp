@@ -1,0 +1,137 @@
+/*
+	Html2PDF (ADVPL/TLPP) - conversor de HTML e CSS para PDF 100% em ADVPL/TLPP, sem navegador.
+	Copyright (c) 2026 Julio | juliocbarros339@gmail.com
+	Licenca: MIT com Commons Clause (veja o arquivo LICENSE): uso livre, proibido vender.
+*/
+#include "TOTVS.CH"
+#include "tlpp-core.th"
+#include "FWPRINTSETUP.CH"
+#include "RPTDEF.CH"
+
+namespace jc.h2p
+
+/*
+	IMPRESSAO DIRETA NO SPOOL (jc.h2p): o mesmo HTML que vira PDF sai na impressora escolhida no dialogo padrao do Protheus,
+	desenhado pela FWMsPrinter como os relatorios do sistema (nada de baixar o PDF e abrir). Usa o Conversor e a saida SpoolOut.
+*/
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcH2pImp
+Imprime paginas HTML direto no spool: abre o dialogo de impressao do Protheus (escolha da impressora e copias), desenha cada
+HTML pelo conversor e envia tudo como um unico trabalho de impressao. Roda no SmartClient (tela); em job use nModo 2.
+Aproximacoes da impressora: sem recorte, sem transparencia (mistura com o branco), degrade em faixas, canto arredondado reto,
+imagens .jci/filtradas nao saem (veja SpoolOut).
+@param aHtmls, array, um HTML (Windows-1252 ou UTF-8) por documento, na ordem (aceita tambem um texto so)
+@param cErro, character, por referencia: "" se deu certo; "impressao cancelada" se o usuario cancelou o dialogo; senao o erro
+@param cBase, character, opcional: pasta (a partir do RootPath) para achar as imagens relativas do HTML
+@param cJob, character, opcional: nome do trabalho no spool (padrao "HTML2PDF")
+@param nModo, numeric, opcional: 1 = spool com dialogo (padrao); 2 = PDF gerado pela FWMsPrinter no servidor (teste/job)
+@param cPdfDir, character, opcional (nModo 2): pasta do servidor onde grava cJob + ".pdf" (padrao /spool/)
+@param aAvisos, array, opcional, por referencia: o que nao saiu na impressao
+@param nRes, numeric, opcional: resolucao das coordenadas do spool, em pontos por polegada (padrao 72)
+@param oSetup, object, opcional: FWMsPrinter ja configurada (ex.: a de outro relatorio); o documento sai na mesma impressora, sem abrir o dialogo
+@param aRest, array, opcional (com oSetup): {resolucao, margem} que a impressora de oSetup usava; depois de imprimir, oSetup volta a esses valores
+(a impressora nova divide a configuracao com a de oSetup, e o desenho do documento muda resolucao e margem; sem isso o que for impresso depois nela sai deslocado)
+@return logical, .T. se enviou para a impressora (ou gerou o arquivo)
+@author Julio | juliocbarros339@gmail.com
+@since 12/12/2026
+/*/
+User Function JcH2pImp(aHtmls, cErro, cBase, cJob, nModo, cPdfDir, aAvisos, nRes, oSetup, aRest)
+
+	Local oPrn   := Nil
+	Local oOut   := Nil
+	Local oC     := Nil
+	Local aRet   := {}
+	Local nI     := 0
+	Local cHtml  := ""
+	Local lOk    := .F.
+	Local oEx    := Nil
+	Local bErr   := ErrorBlock({|oE| Break(oE)})
+
+	cErro   := ""
+	aAvisos := {}
+	If ValType(cBase) <> "C"
+		cBase := ""
+	EndIf
+	If ValType(nRes) <> "N" .Or. nRes < 72
+		nRes := 72
+	EndIf
+	If ValType(cJob) <> "C" .Or. Len(cJob) == 0
+		cJob := "HTML2PDF"
+	EndIf
+	If ValType(nModo) <> "N"
+		nModo := 1
+	EndIf
+	If ValType(cPdfDir) <> "C" .Or. Len(cPdfDir) == 0
+		cPdfDir := "/spool/"
+	EndIf
+	If ValType(aHtmls) == "C"
+		aHtmls := {aHtmls}
+	EndIf
+	If ValType(aHtmls) <> "A" .Or. Len(aHtmls) == 0
+		ErrorBlock(bErr)
+		cErro := "nenhum html informado"
+		Return .F.
+	EndIf
+
+	Begin Sequence
+		If nModo == 2
+			FErase(cPdfDir + cJob + ".pdf", , .F.)
+			oPrn := FWMsPrinter():New(cJob, IMP_PDF, .F., cPdfDir, .T., , , , .T., , .F., .F.)
+			oPrn:cPathPDF := cPdfDir
+			oPrn:lServer  := .T.
+			oPrn:lViewPDF := .F.
+		Else
+			If ValType(oSetup) == "O"
+				// mesma impressora ja escolhida (ex.: a de outro relatorio): nao abre o dialogo
+				oPrn := FWMsPrinter():New(cJob, IMP_SPOOL, .F., , .T., , @oSetup, , , , .F.)
+			Else
+				oPrn := FWMsPrinter():New(cJob, IMP_SPOOL, .F., , .T.)
+				oPrn:Setup()
+				If oPrn:nModalResult <> PD_OK
+					cErro := "impressao cancelada"
+				EndIf
+			EndIf
+		EndIf
+		If Empty(cErro)
+			oPrn:SetResolution(nRes)
+			oOut := SpoolOut():New(oPrn, nRes)
+			For nI := 1 To Len(aHtmls)
+				cHtml := aHtmls[nI]
+				If ValType(cHtml) <> "C" .Or. Len(cHtml) == 0
+					cErro := "html " + cValToChar(nI) + " vazio"
+					Exit
+				EndIf
+				oC    := Conversor():New()
+				cHtml := oC:Decodifica(cHtml, "auto")
+				aRet  := oC:ConverterBytes(cHtml, cBase, oOut)
+				If .Not. Empty(aRet[1])
+					cErro := "html " + cValToChar(nI) + ": " + aRet[1]
+					Exit
+				EndIf
+			Next nI
+			oOut:Fim()
+			If Empty(cErro)
+				oPrn:Print()
+				lOk := .T.
+			EndIf
+			aAvisos := oOut:aAvisos
+			oOut:Limpa()
+		EndIf
+	Recover Using oEx
+		cErro := "erro na impressao: " + oEx:Description
+		lOk   := .F.
+		If ValType(oOut) == "O"
+			oOut:Limpa()
+		EndIf
+	End Sequence
+	ErrorBlock(bErr)
+	// devolve a impressora compartilhada (ex.: a de outro relatorio) a configuracao que ela tinha antes do documento
+	If ValType(oSetup) == "O" .And. ValType(aRest) == "A" .And. Len(aRest) >= 2
+		oSetup:SetResolution(aRest[1])
+		oSetup:SetPortrait()
+		oSetup:SetPaperSize(DMPAPER_A4)
+		oSetup:SetMargin(aRest[2], aRest[2], aRest[2], aRest[2])
+	EndIf
+
+Return lOk

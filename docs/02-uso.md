@@ -285,3 +285,28 @@ Dicas: prefira `U_JcH2pMem` (sem disco); evite imagens enormes; para muitas pág
 - **Sem limite de tamanho nem de tempo**: o REST não limita o corpo da requisição nem o tempo de conversão; um HTML hostil (enorme ou patológico) gasta CPU e memória da thread. Coloque um limite de corpo e de taxa na frente (proxy/balanceador) e use usuário de serviço dedicado.
 - Veja também [SECURITY.md](../SECURITY.md).
 - Senha de PDF: veja o aviso em [2.5](#25-u_jcpdfsenha--senha-para-abrir).
+
+## 2.14 `U_JcH2pImp` — imprimir direto, sem PDF
+
+Imprime o HTML direto na impressora, desenhando na `FWMsPrinter` como os relatórios do Protheus (nada de baixar e abrir o PDF).
+
+```advpl
+Local cErro := ""
+Local aAv   := {}
+Local lOk   := jc.h2p.U_JcH2pImp({cHtml}, @cErro, "", "Fatura", 1, , @aAv)
+```
+
+| Parâmetro | Uso |
+|---|---|
+| `aHtmls` | um HTML por documento, na ordem |
+| `cErro` | por referência: `""` se deu certo; `"impressao cancelada"` se o usuário cancelou o diálogo |
+| `cBase` | pasta (a partir do `RootPath`) das imagens relativas |
+| `cJob` | nome do trabalho no spool |
+| `nModo` | `1` = spool com diálogo (padrão, só em tela); `2` = PDF gerado pela `FWMsPrinter` no servidor (teste/job) |
+| `aAvisos` | por referência: o que não saiu na impressão |
+| `oSetup` | `FWMsPrinter` já configurada: imprime nela, sem abrir o diálogo |
+| `aRest` | com `oSetup`: `{resolução, margem}` que ela tinha; é restaurada depois de imprimir |
+
+**Como o texto sai igual ao Chrome.** A `FWMsPrinter` só conhece as fontes instaladas na estação. Para o texto das fontes do `@font-face`, o `jc.raster` lê a TrueType (`glyf`, `loca`, `cmap`), converte os contornos em cobertura de pixels e o `SpoolOut` envia o resultado como imagem de 216 dpi, nas mesmas posições que o gerador de PDF usa. Texto girado ou fonte ilegível volta à fonte da impressora.
+
+**Limites da impressora:** sem recorte, sem transparência (mistura com o branco), degradê em faixas, canto arredondado reto. Linhas tracejadas muito finas saem mais finas na resolução 72.

@@ -1,0 +1,716 @@
+/*
+	Html2PDF (ADVPL/TLPP) - conversor de HTML e CSS para PDF 100% em ADVPL/TLPP, sem navegador.
+	Copyright (c) 2026 Julio | juliocbarros339@gmail.com
+	Licenca: MIT com Commons Clause (veja o arquivo LICENSE): uso livre, proibido vender.
+*/
+#include "TOTVS.CH"
+#include "tlpp-core.th"
+
+namespace jc.h2p
+
+/*
+	RASTERIZADOR DE FONTE TRUETYPE (jc.h2p): le os contornos (tabela glyf) do proprio arquivo .ttf e desenha cada letra como
+	mascara de cobertura (0 a 255), 100% ADVPL, sem programa de terceiros. Serve a saida de impressora (SpoolOut): a
+	FWMsPrinter so usa fonte instalada na estacao, entao o texto das fontes do @font-face (ex.: Roboto) sai como
+	imagem, com a forma, a largura e o peso das letras do Chrome.
+
+	Como funciona: loca/glyf viram contornos (curvas quadraticas em segmentos), cada contorno e preenchido por varredura
+	(regra do enrolamento nao nulo) com 4 amostras por linha de pixel e cobertura exata na horizontal. O mesmo glifo, no mesmo
+	tamanho, e desenhado uma vez so (cache).
+	So TrueType com contornos glyf (o mesmo que o TtfFonte aceita).
+*/
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Raster
+Contornos e mascaras de glifos de uma fonte TrueType.
+@author Julio | juliocbarros339@gmail.com
+@since 12/12/2026
+/*/
+Class Raster
+
+	Public Data cBin   As Character
+	Public Data oTab   As Object
+	Public Data nUpm   As Numeric
+	Public Data nLocF  As Numeric
+	Public Data nNG    As Numeric
+	Public Data nSub   As Numeric
+	Public Data oGl    As Object
+	Public Data oMk    As Object
+	Public Data lOk    As Logical
+
+	Public Method New( cBin ) Constructor
+	Public Method Gid( nUni ) As Numeric
+	Public Method Poligonos( nGid, nNivel ) As Array
+	Public Method Mascara( nGid, nS, nDil ) As Array
+	Public Method Preenche( aPol, nS, nDil ) As Array
+
+EndClass
+
+Method New( cBin ) Class Raster
+
+	Local nTabs := 0
+	Local nI    := 0
+	Local nOff  := 0
+	Local nK    := 0
+	Local nN    := 0
+
+	::cBin  := cBin
+	::oTab  := JsonObject():New()
+	::oGl   := JsonObject():New()
+	::oMk   := JsonObject():New()
+	::nUpm  := 1000
+	::nLocF := 0
+	::nNG   := 0
+	::nSub  := 0
+	::lOk   := .F.
+
+	If Len(cBin) < 200
+		Return Self
+	EndIf
+	nTabs := JcRasU(cBin, 4, 2)
+	For nI := 0 To nTabs - 1
+		nOff := 12 + (nI * 16)
+		::oTab[SubStr(cBin, nOff + 1, 4)] := JcRasU(cBin, nOff + 8, 4)
+	Next nI
+	If .Not. (::oTab:HasProperty("head") .And. ::oTab:HasProperty("loca") .And. ::oTab:HasProperty("glyf") .And. ::oTab:HasProperty("cmap") .And. ::oTab:HasProperty("maxp"))
+		Return Self
+	EndIf
+	::nUpm  := JcRasU(cBin, ::oTab["head"] + 18, 2)
+	::nLocF := JcRasU(cBin, ::oTab["head"] + 50, 2)
+	::nNG   := JcRasU(cBin, ::oTab["maxp"] + 4, 2)
+	If ::nUpm <= 0
+		Return Self
+	EndIf
+	// cmap formato 4, de preferencia Windows Unicode (3,1)
+	nOff := ::oTab["cmap"]
+	For nI := 0 To JcRasU(cBin, nOff + 2, 2) - 1
+		nK := nOff + JcRasU(cBin, nOff + 8 + (nI * 8), 4)
+		If JcRasU(cBin, nK, 2) == 4
+			If JcRasU(cBin, nOff + 4 + (nI * 8), 2) == 3 .And. JcRasU(cBin, nOff + 6 + (nI * 8), 2) == 1
+				::nSub := nK
+				Exit
+			EndIf
+			If ::nSub == 0
+				::nSub := nK
+			EndIf
+		EndIf
+	Next nI
+	nN := ::nSub
+	::lOk := (nN > 0)
+
+Return Self
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Gid
+Glifo do caractere Unicode (0 = a fonte nao tem).
+/*/
+Method Gid( nUni ) Class Raster
+
+	Local cB   := ::cBin
+	Local nSub := ::nSub
+	Local nSeg := Int(JcRasU(cB, nSub + 6, 2) / 2)
+	Local nFim := nSub + 14
+	Local nIni := nFim + (nSeg * 2) + 2
+	Local nDlt := nIni + (nSeg * 2)
+	Local nRng := nDlt + (nSeg * 2)
+	Local nI   := 0
+	Local nA   := 0
+	Local nR   := 0
+	Local nG   := 0
+
+	For nI := 0 To nSeg - 1
+		If nUni <= JcRasU(cB, nFim + (nI * 2), 2)
+			nA := JcRasU(cB, nIni + (nI * 2), 2)
+			If nUni < nA
+				Return 0
+			EndIf
+			nR := JcRasU(cB, nRng + (nI * 2), 2)
+			If nR == 0
+				nG := Mod(nUni + JcRasU(cB, nDlt + (nI * 2), 2), 65536)
+			Else
+				nG := JcRasU(cB, nRng + (nI * 2) + nR + ((nUni - nA) * 2), 2)
+				If nG > 0
+					nG := Mod(nG + JcRasU(cB, nDlt + (nI * 2), 2), 65536)
+				EndIf
+			EndIf
+			Return nG
+		EndIf
+	Next nI
+
+Return 0
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Poligonos
+Contornos do glifo em unidades da fonte, ja em segmentos de reta: lista de contornos, cada um uma lista de {x, y}.
+Glifo composto (acentuados) e montado a partir dos componentes. nNivel limita a recursao.
+/*/
+Method Poligonos( nGid, nNivel ) Class Raster
+
+	Local cB    := ::cBin
+	Local aRet  := {}
+	Local nLoca := ::oTab["loca"]
+	Local nGl   := ::oTab["glyf"]
+	Local nIni  := 0
+	Local nFim  := 0
+	Local nOff  := 0
+	Local nC    := 0
+	Local nPos  := 0
+	Local aEnd  := {}
+	Local nPts  := 0
+	Local aFl   := {}
+	Local aX    := {}
+	Local aY    := {}
+	Local nI    := 0
+	Local nK    := 0
+	Local nF    := 0
+	Local nRep  := 0
+	Local nV    := 0
+	Local nIns  := 0
+	Local nA    := 0
+	Local nCom  := 0
+	Local nCf   := 0
+	Local nCg   := 0
+	Local nDx   := 0
+	Local nDy   := 0
+	Local nMa   := 0
+	Local nMb   := 0
+	Local nMc   := 0
+	Local nMd   := 0
+	Local aSub  := {}
+	Local aCt   := {}
+	Local nJ    := 0
+	Local aPo   := {}
+	Local nX1   := 0
+	Local nY1   := 0
+	Local cK    := cValToChar(nGid)
+
+	If .Not. ValType(nNivel) == "N"
+		nNivel := 0
+	EndIf
+	If ::oGl:hasProperty(cK)
+		Return ::oGl[cK]
+	EndIf
+	::oGl[cK] := aRet
+	If nGid < 0 .Or. nGid >= ::nNG .Or. nNivel > 4
+		Return aRet
+	EndIf
+	If ::nLocF == 0
+		nIni := JcRasU(cB, nLoca + (nGid * 2), 2) * 2
+		nFim := JcRasU(cB, nLoca + ((nGid + 1) * 2), 2) * 2
+	Else
+		nIni := JcRasU(cB, nLoca + (nGid * 4), 4)
+		nFim := JcRasU(cB, nLoca + ((nGid + 1) * 4), 4)
+	EndIf
+	If nFim <= nIni
+		Return aRet
+	EndIf
+	nOff := nGl + nIni
+	nC   := JcRasS(cB, nOff, 2)
+	If nC >= 0
+		// glifo simples
+		nPos := nOff + 10
+		For nI := 0 To nC - 1
+			AAdd(aEnd, JcRasU(cB, nPos + (nI * 2), 2))
+		Next nI
+		If nC == 0
+			Return aRet
+		EndIf
+		nPts := aEnd[nC] + 1
+		nPos += nC * 2
+		nIns := JcRasU(cB, nPos, 2)
+		nPos += 2 + nIns
+		aFl := Array(nPts)
+		nI := 1
+		While nI <= nPts
+			nF := Asc(SubStr(cB, nPos + 1, 1))
+			nPos++
+			aFl[nI] := nF
+			nI++
+			If Mod(Int(nF / 8), 2) == 1
+				nRep := Asc(SubStr(cB, nPos + 1, 1))
+				nPos++
+				For nK := 1 To nRep
+					If nI <= nPts
+						aFl[nI] := nF
+						nI++
+					EndIf
+				Next nK
+			EndIf
+		EndDo
+		aX := Array(nPts)
+		nV := 0
+		For nI := 1 To nPts
+			nF := aFl[nI]
+			If Mod(Int(nF / 2), 2) == 1
+				nK := Asc(SubStr(cB, nPos + 1, 1))
+				nPos++
+				If Mod(Int(nF / 16), 2) == 1
+					nV += nK
+				Else
+					nV -= nK
+				EndIf
+			ElseIf Mod(Int(nF / 16), 2) == 0
+				nV += JcRasS(cB, nPos, 2)
+				nPos += 2
+			EndIf
+			aX[nI] := nV
+		Next nI
+		aY := Array(nPts)
+		nV := 0
+		For nI := 1 To nPts
+			nF := aFl[nI]
+			If Mod(Int(nF / 4), 2) == 1
+				nK := Asc(SubStr(cB, nPos + 1, 1))
+				nPos++
+				If Mod(Int(nF / 32), 2) == 1
+					nV += nK
+				Else
+					nV -= nK
+				EndIf
+			ElseIf Mod(Int(nF / 32), 2) == 0
+				nV += JcRasS(cB, nPos, 2)
+				nPos += 2
+			EndIf
+			aY[nI] := nV
+		Next nI
+		nA := 1
+		For nI := 1 To nC
+			aPo := {}
+			For nK := nA To aEnd[nI] + 1
+				AAdd(aPo, {aX[nK], aY[nK], Mod(aFl[nK], 2) == 1})
+			Next nK
+			nA := aEnd[nI] + 2
+			aCt := JcRasCt(aPo)
+			If Len(aCt) > 2
+				AAdd(aRet, aCt)
+			EndIf
+		Next nI
+	Else
+		// glifo composto: cada componente com sua matriz e deslocamento
+		nPos := nOff + 10
+		nCom := 1
+		While nCom == 1
+			nCf := JcRasU(cB, nPos, 2)
+			nCg := JcRasU(cB, nPos + 2, 2)
+			nPos += 4
+			nDx := 0
+			nDy := 0
+			If Mod(nCf, 2) == 1
+				If Mod(Int(nCf / 2), 2) == 1
+					nDx := JcRasS(cB, nPos, 2)
+					nDy := JcRasS(cB, nPos + 2, 2)
+				EndIf
+				nPos += 4
+			Else
+				If Mod(Int(nCf / 2), 2) == 1
+					nDx := JcRasS(cB, nPos, 1)
+					nDy := JcRasS(cB, nPos + 1, 1)
+				EndIf
+				nPos += 2
+			EndIf
+			nMa := 1
+			nMb := 0
+			nMc := 0
+			nMd := 1
+			If Mod(Int(nCf / 8), 2) == 1
+				nMa := JcRasS(cB, nPos, 2) / 16384
+				nMd := nMa
+				nPos += 2
+			ElseIf Mod(Int(nCf / 64), 2) == 1
+				nMa := JcRasS(cB, nPos, 2) / 16384
+				nMd := JcRasS(cB, nPos + 2, 2) / 16384
+				nPos += 4
+			ElseIf Mod(Int(nCf / 128), 2) == 1
+				nMa := JcRasS(cB, nPos, 2) / 16384
+				nMb := JcRasS(cB, nPos + 2, 2) / 16384
+				nMc := JcRasS(cB, nPos + 4, 2) / 16384
+				nMd := JcRasS(cB, nPos + 6, 2) / 16384
+				nPos += 8
+			EndIf
+			aSub := ::Poligonos(nCg, nNivel + 1)
+			For nI := 1 To Len(aSub)
+				aPo := {}
+				For nJ := 1 To Len(aSub[nI])
+					nX1 := (nMa * aSub[nI][nJ][1]) + (nMc * aSub[nI][nJ][2]) + nDx
+					nY1 := (nMb * aSub[nI][nJ][1]) + (nMd * aSub[nI][nJ][2]) + nDy
+					AAdd(aPo, {nX1, nY1})
+				Next nJ
+				AAdd(aRet, aPo)
+			Next nI
+			If Mod(Int(nCf / 32), 2) == 0
+				nCom := 0
+			EndIf
+		EndDo
+	EndIf
+
+Return aRet
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Mascara
+Mascara de cobertura do glifo: {linhas, largura, altura, esquerda, topo}; linhas e uma lista (por linha de pixel) de listas de
+cobertura 0 a 255; esquerda e topo sao o deslocamento, em pixels, do canto da mascara em relacao a origem do glifo (base da
+letra, y para baixo). nS = pixels por unidade da fonte; nDil = engrossamento em pixels (negrito sintetico), 0 = nenhum.
+/*/
+Method Mascara( nGid, nS, nDil ) Class Raster
+
+	Local cK := cValToChar(nGid) + "|" + cValToChar(Round(nS * 100000, 0)) + "|" + cValToChar(Round(nDil * 1000, 0))
+
+	If ::oMk:hasProperty(cK)
+		Return ::oMk[cK]
+	EndIf
+	::oMk[cK] := ::Preenche(::Poligonos(nGid, 0), nS, nDil)
+
+Return ::oMk[cK]
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Preenche
+Preenchimento dos contornos por area acumulada: cada segmento soma a area que cobre em cada pixel que atravessa e uma soma
+corrida por linha da a cobertura exata (suavizacao nos dois sentidos, sem ordenar cruzamentos). Contornos em sentidos
+opostos formam furos (o "o", o "e").
+/*/
+Method Preenche( aPol, nS, nDil ) Class Raster
+
+	Local nI    := 0
+	Local nJ    := 0
+	Local nN    := 0
+	Local nXmin := 999999
+	Local nXmax := -999999
+	Local nYmin := 999999
+	Local nYmax := -999999
+	Local aPx   := {}
+	Local aPt   := {}
+	Local nEsq  := 0
+	Local nTop  := 0
+	Local nW    := 0
+	Local nH    := 0
+	Local nX0   := 0
+	Local nY0   := 0
+	Local nX1   := 0
+	Local nY1   := 0
+	Local nDir  := 0
+	Local nDxdy := 0
+	Local nXc   := 0
+	Local nYa   := 0
+	Local nYb   := 0
+	Local nY    := 0
+	Local nDy   := 0
+	Local nXn   := 0
+	Local nD    := 0
+	Local nXa   := 0
+	Local nXb   := 0
+	Local nXf   := 0
+	Local nXi0  := 0
+	Local nXi1  := 0
+	Local nXm   := 0
+	Local nSi   := 0
+	Local nA0   := 0
+	Local nA1   := 0
+	Local nAm   := 0
+	Local nA2   := 0
+	Local nX0f  := 0
+	Local nX1f  := 0
+	Local nK    := 0
+	Local nPad  := 0
+	Local aAc   := {}
+	Local aMk   := {}
+	Local aLn   := {}
+	Local nSum  := 0
+	Local nV    := 0
+	Local nRow  := 0
+	Local aOut  := {}
+	Local nVz   := 0
+	Local nDl   := 0
+	Local nEnd  := 0
+
+	For nI := 1 To Len(aPol)
+		aPt := {}
+		For nJ := 1 To Len(aPol[nI])
+			nX0 := aPol[nI][nJ][1] * nS
+			nY0 := -aPol[nI][nJ][2] * nS
+			AAdd(aPt, {nX0, nY0})
+			If nX0 < nXmin
+				nXmin := nX0
+			EndIf
+			If nX0 > nXmax
+				nXmax := nX0
+			EndIf
+			If nY0 < nYmin
+				nYmin := nY0
+			EndIf
+			If nY0 > nYmax
+				nYmax := nY0
+			EndIf
+		Next nJ
+		AAdd(aPx, aPt)
+	Next nI
+	If Len(aPx) == 0
+		Return {{}, 0, 0, 0, 0}
+	EndIf
+	nPad := 1
+	If nDil > 0
+		nPad := Int(nDil) + 2
+	EndIf
+	nEsq := JcRasFl(nXmin) - nPad
+	nTop := JcRasFl(nYmin) - nPad
+	nW   := JcRasCe(nXmax) + nPad + 1 - nEsq
+	nH   := JcRasCe(nYmax) + nPad + 1 - nTop
+	// acumulador: nH linhas de nW + 2 posicoes (a area que passa para o pixel seguinte)
+	aAc := Array(nH)
+	For nRow := 1 To nH
+		aAc[nRow] := Array(nW + 2)
+		AFill(aAc[nRow], 0)
+	Next nRow
+	For nI := 1 To Len(aPx)
+		aPt := aPx[nI]
+		nN  := Len(aPt)
+		For nJ := 1 To nN
+			nX0 := aPt[nJ][1] - nEsq
+			nY0 := aPt[nJ][2] - nTop
+			If nJ == nN
+				nX1 := aPt[1][1] - nEsq
+				nY1 := aPt[1][2] - nTop
+			Else
+				nX1 := aPt[nJ + 1][1] - nEsq
+				nY1 := aPt[nJ + 1][2] - nTop
+			EndIf
+			If nY0 == nY1
+				Loop
+			EndIf
+			If nY0 < nY1
+				nDir := 1
+				nXc  := nX0
+				nYa  := nY0
+				nYb  := nY1
+				nDxdy := (nX1 - nX0) / (nY1 - nY0)
+			Else
+				nDir := -1
+				nXc  := nX1
+				nYa  := nY1
+				nYb  := nY0
+				nDxdy := (nX0 - nX1) / (nY0 - nY1)
+			EndIf
+			nEnd := Min(nH, JcRasCe(nYb))
+			For nY := Int(nYa) To nEnd - 1
+				nDy := Min(nY + 1, nYb) - Max(nY, nYa)
+				nXn := nXc + (nDxdy * nDy)
+				nD  := nDy * nDir
+				If nXc < nXn
+					nXa := nXc
+					nXb := nXn
+				Else
+					nXa := nXn
+					nXb := nXc
+				EndIf
+				nXf  := Int(nXa)
+				nXi0 := nXf
+				nXi1 := JcRasCe(nXb)
+				aLn  := aAc[nY + 1]
+				If nXi1 <= nXi0 + 1
+					nXm := (0.5 * (nXc + nXn)) - nXf
+					aLn[nXi0 + 1] += nD - (nD * nXm)
+					aLn[nXi0 + 2] += nD * nXm
+				Else
+					nSi  := 1 / (nXb - nXa)
+					nX0f := nXa - nXf
+					nA0  := 0.5 * nSi * (1 - nX0f) * (1 - nX0f)
+					nX1f := nXb - nXi1 + 1
+					nAm  := 0.5 * nSi * nX1f * nX1f
+					aLn[nXi0 + 1] += nD * nA0
+					If nXi1 == nXi0 + 2
+						aLn[nXi0 + 2] += nD * (1 - nA0 - nAm)
+					Else
+						nA1 := nSi * (1.5 - nX0f)
+						aLn[nXi0 + 2] += nD * (nA1 - nA0)
+						For nK := nXi0 + 2 To nXi1 - 2
+							aLn[nK + 1] += nD * nSi
+						Next nK
+						nA2 := nA1 + ((nXi1 - nXi0 - 3) * nSi)
+						aLn[nXi1] += nD * (1 - nA2 - nAm)
+					EndIf
+					aLn[nXi1 + 1] += nD * nAm
+				EndIf
+				nXc := nXn
+			Next nY
+		Next nJ
+	Next nI
+	aMk := Array(nH)
+	For nRow := 1 To nH
+		aLn := aAc[nRow]
+		aMk[nRow] := Array(nW)
+		nSum := 0
+		For nK := 1 To nW
+			nSum += aLn[nK]
+			nV := Abs(nSum)
+			If nV > 1
+				nV := 1
+			EndIf
+			aMk[nRow][nK] := Int((nV * 255) + 0.5)
+		Next nK
+	Next nRow
+	If nDil > 0
+		// negrito sintetico: cada borda avanca nDil pixels (o vizinho mais forte contribui na proporcao de nDil)
+		nDl  := Min(nDil, 1)
+		aOut := Array(nH)
+		For nRow := 1 To nH
+			aOut[nRow] := Array(nW)
+			For nK := 1 To nW
+				nVz := 0
+				If nK > 1
+					nVz := Max(nVz, aMk[nRow][nK - 1])
+				EndIf
+				If nK < nW
+					nVz := Max(nVz, aMk[nRow][nK + 1])
+				EndIf
+				If nRow > 1
+					nVz := Max(nVz, aMk[nRow - 1][nK])
+				EndIf
+				If nRow < nH
+					nVz := Max(nVz, aMk[nRow + 1][nK])
+				EndIf
+				aOut[nRow][nK] := Min(255, aMk[nRow][nK] + Int(nVz * nDl * (1 - (aMk[nRow][nK] / 255))))
+			Next nK
+		Next nRow
+		aMk := aOut
+	EndIf
+
+Return {aMk, nW, nH, nEsq, nTop}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcRasCt
+Contorno TrueType (pontos {x, y, no curva}) em lista de pontos {x, y} de um poligono: segmentos de reta no lugar das curvas
+quadraticas (pontos de controle consecutivos criam o ponto medio implicito).
+/*/
+Static Function JcRasCt(aPo)
+
+	Local aP    := {}
+	Local nN    := Len(aPo)
+	Local nI    := 0
+	Local aRet  := {}
+	Local aCur  := {}
+	Local nEnd  := 0
+	Local nA    := 0
+	Local aC    := {}
+	Local aNx   := {}
+	Local aMd   := {}
+	Local nT    := 0
+	Local nQ    := 5
+
+	If nN < 3
+		Return {}
+	EndIf
+	// comeca num ponto da curva (on); se nenhum, o ponto medio dos dois primeiros de controle
+	nA := 0
+	For nI := 1 To nN
+		If aPo[nI][3]
+			nA := nI
+			Exit
+		EndIf
+	Next nI
+	If nA == 0
+		aP := {{(aPo[1][1] + aPo[nN][1]) / 2, (aPo[1][2] + aPo[nN][2]) / 2, .T.}}
+		For nI := 1 To nN
+			AAdd(aP, aPo[nI])
+		Next nI
+	Else
+		For nI := nA To nN
+			AAdd(aP, aPo[nI])
+		Next nI
+		For nI := 1 To nA - 1
+			AAdd(aP, aPo[nI])
+		Next nI
+	EndIf
+	nN   := Len(aP)
+	aCur := aP[1]
+	AAdd(aRet, {aCur[1], aCur[2]})
+	nI := 2
+	While nI <= nN + 1
+		If nI > nN
+			aNx := aP[1]
+		Else
+			aNx := aP[nI]
+		EndIf
+		If aNx[3]
+			AAdd(aRet, {aNx[1], aNx[2]})
+			aCur := aNx
+			nI++
+		Else
+			aC := aNx
+			If nI + 1 > nN
+				aMd := aP[1]
+			Else
+				aMd := aP[nI + 1]
+			EndIf
+			If .Not. aMd[3]
+				aMd := {(aC[1] + aMd[1]) / 2, (aC[2] + aMd[2]) / 2, .T.}
+				nEnd := 1
+			Else
+				nEnd := 2
+			EndIf
+			For nT := 1 To nQ
+				AAdd(aRet, {;
+					(((1 - (nT / nQ)) ^ 2) * aCur[1]) + (2 * (1 - (nT / nQ)) * (nT / nQ) * aC[1]) + (((nT / nQ) ^ 2) * aMd[1]),;
+					(((1 - (nT / nQ)) ^ 2) * aCur[2]) + (2 * (1 - (nT / nQ)) * (nT / nQ) * aC[2]) + (((nT / nQ) ^ 2) * aMd[2])})
+			Next nT
+			aCur := aMd
+			nI += nEnd
+		EndIf
+	EndDo
+
+Return aRet
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcRasU
+Inteiro sem sinal, big-endian, de nN bytes no deslocamento nOff (base zero).
+/*/
+Static Function JcRasU(cB, nOff, nN)
+
+	Local nI := 0
+	Local nV := 0
+
+	For nI := 1 To nN
+		nV := (nV * 256) + Asc(SubStr(cB, nOff + nI, 1))
+	Next nI
+
+Return nV
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcRasS
+Inteiro com sinal, big-endian, de nN bytes (1 ou 2) no deslocamento nOff (base zero).
+/*/
+Static Function JcRasS(cB, nOff, nN)
+
+	Local nV := JcRasU(cB, nOff, nN)
+
+	If nN == 1
+		If nV > 127
+			nV -= 256
+		EndIf
+	ElseIf nV > 32767
+		nV -= 65536
+	EndIf
+
+Return nV
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcRasFl
+Piso (maior inteiro que nao passa de nV), tambem para negativos.
+/*/
+Static Function JcRasFl(nV)
+
+	If nV < Int(nV)
+		Return Int(nV) - 1
+	EndIf
+
+Return Int(nV)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcRasCe
+Teto (menor inteiro que nao e menor que nV), tambem para negativos.
+/*/
+Static Function JcRasCe(nV)
+
+	If nV > Int(nV)
+		Return Int(nV) + 1
+	EndIf
+
+Return Int(nV)

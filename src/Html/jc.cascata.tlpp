@@ -1,0 +1,2814 @@
+/*
+	Html2PDF (ADVPL/TLPP) - conversor de HTML e CSS para PDF 100% em ADVPL/TLPP, sem navegador.
+	Copyright (c) 2026 Julio | juliocbarros339@gmail.com
+	Licenca: MIT com Commons Clause (veja o arquivo LICENSE): uso livre, proibido vender.
+*/
+#include "tlpp-core.th"
+#include "TOTVS.CH"
+#include "jc.h2p.ch"
+
+namespace jc.h2p
+
+/*
+	CASCATA DE CSS (jc.h2p): casa seletores com a cadeia de ancestrais, ordena as declaracoes (origem, !important,
+	especificidade, ordem), expande atalhos, resolve var() e unidades e grava o estilo computado de cada no (ND_CS).
+
+	Estilo computado: JsonObject com propriedades por extenso. Comprimentos em pt (numero) ou "p:<pt>:<pct>" (com
+	porcentagem, resolvido no layout) ou palavra-chave ("auto", "none", "normal"). Cores BGR (-1 transparente, -2 currentcolor).
+	font-family vira o indice 0 (Arial), 1 (Times New Roman) ou 2 (Courier New); font-weight e numero (400/700).
+	Cadeia (aChain): array de {no, irmaos, indice} da raiz (html) ate o no atual.
+*/
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Cascade
+Calcula o estilo computado de todos os nos de um DOM.
+@author Julio | juliocbarros339@gmail.com
+@since 25/11/2026
+/*/
+Class Cascade
+
+	Public Data oUA  As Object
+	Public Data oAut As Object
+	Public Data oU   As Object
+	Public Data nRt  As Numeric
+	Public Data nVw  As Numeric
+	Public Data nVh  As Numeric
+	Public Data oPse As Object
+	Public Data lPse As Logical
+	Public Data lVars As Logical
+	Public Data cAnc As Character
+	Public Data oCchI As Object
+	Public Data aCchV As Array
+	Public Data nSid As Numeric
+	Public Data oFam As Object
+	// quem carrega a DejaVu Sans do servidor (a fonte generica do Chrome no Linux) e devolve o indice da familia, ou -1
+	Public Data oDeja As Object
+	Public Data nDeja As Numeric
+	Public Data oPreI As Object
+	Public Data oFic As Object
+	Public Data oAncI As Object
+	Public Data nAncId As Numeric
+	Public Data nAncN As Numeric
+	Public Data lPre As Logical
+	Public Data lNthK As Logical
+	Public Data lFlK As Logical
+	Public Data lAdjK As Logical
+	Public Data lEmpK As Logical
+	Public Data aInh As Array
+	Public Data lRow As Logical
+	Public Data aRw As Array
+	Public Data oRwF As Object
+	Public Data oRwT As Object
+	Public Data cSkL As Character
+
+	Public Method New( oUA, oAut, nVw, nVh ) Constructor
+	Public Method UaCss() As Character
+	Public Method Run( aRoot ) As Logical
+	Public Method BlocoEmLinha( aNo )
+	Public Method Probe( cProp, cVal )
+	Public Method Walk( aNo, aChain, aSibs, nIdx, oPar )
+	Public Method Compute( aNo, aChain, oPar, cPse, cPreK )
+	Public Method WkAlign( oCs, oPar )
+	Public Method RowTpl( aNo, cPre )
+	Public Method RowReg( aNo, cPre )
+	Public Method Pseudo( aNo, aChain, oCs )
+	Public Method Collect( oSh, nOri, aNo, aChain, aM )
+	Public Method Hints( aNo, aChain, aM )
+	Public Method PreKey( aNo, aChain, xSid ) As Character
+	Public Method Fic( aNo ) As Character
+	Public Method ScanSel()
+	Public Method SetProp( oCs, cProp, cVal, oPar )
+	Public Method SetFlex( oCs, cProp, cL, aCx )
+	Public Method Ctx( oCs ) As Array
+	Public Method Sides( oCs, cBase, cVal, cSuf )
+	Public Method SetBorder( oCs, aSides, cVal )
+
+EndClass
+
+Method New( oUA, oAut, nVw, nVh ) Class Cascade
+
+	::oUA  := oUA
+	::oAut := oAut
+	::oU   := Util():New()
+	::nRt  := 12
+	::nVw  := nVw
+	::nVh  := nVh
+	::oPse := Nil
+	::lPse := .F.
+	::lVars := .T.
+	::cAnc := " "
+	::oCchI := JsonObject():New()
+	::aCchV := {}
+	::nSid := 0
+	::oFam := JsonObject():New()
+	::oDeja := Nil
+	::nDeja := -2
+	::oPreI := JsonObject():New()
+	::oFic := JsonObject():New()
+	::oAncI := JsonObject():New()
+	::nAncId := 0
+	::nAncN := 0
+	::lPre := .F.
+	::lNthK := .F.
+	::lFlK := .F.
+	::lAdjK := .F.
+	::lEmpK := .F.
+	::lRow := .F.
+	::aRw := {}
+	::oRwF := JsonObject():New()
+	::oRwT := JsonObject():New()
+	::cSkL := ""
+	::aInh := {"mono-def", "fs-abs", "color", "font-family", "font-size", "font-weight", "font-style", "line-height", "lh-mode", "text-align", "text-transform", "text-decoration", "white-space", "letter-spacing", "word-spacing", "text-indent", "visibility", "border-collapse", "border-spacing", "border-spacing-v", "list-style-type", "direction", "overflow-wrap", "word-break", "wk-al"}
+
+Return Self
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} UaCss
+Folha de estilo padrao do navegador (subconjunto), no formato de CSS.
+/*/
+Method UaCss() Class Cascade
+
+	Local cC := ""
+
+	cC += "html,body,div,p,ul,ol,dl,dt,dd,form,fieldset,legend,address,blockquote,center,section,article,aside,header,footer,main,nav,figure,figcaption,details,summary,h1,h2,h3,h4,h5,h6,pre,hr,menu,dir{display:block}"
+	cC += "head,meta,link,title,style,script,base,noscript,template,area,datalist,param,source,track,option,svg{display:none}"
+	cC += "body{margin:8px}"
+	cC += "p,blockquote,ul,ol,dl,pre,menu,dir,figure,fieldset{margin-top:1em;margin-bottom:1em}"
+	cC += "blockquote{margin-left:40px;margin-right:40px}"
+	cC += "ul,ol,dir,menu{padding-left:40px}"
+	cC += "li{display:list-item}ul,menu,dir{list-style-type:disc}ol{list-style-type:decimal}ul ul,ol ul{list-style-type:circle}ul ul ul,ol ul ul,ul ol ul,ol ol ul{list-style-type:square}"
+	cC += "h1{font-size:2em;font-weight:bold;margin-top:.67em;margin-bottom:.67em}"
+	cC += "h2{font-size:1.5em;font-weight:bold;margin-top:.83em;margin-bottom:.83em}"
+	cC += "h3{font-size:1.17em;font-weight:bold;margin-top:1em;margin-bottom:1em}"
+	cC += "h4{font-size:1em;font-weight:bold;margin-top:1.33em;margin-bottom:1.33em}"
+	cC += "h5{font-size:.83em;font-weight:bold;margin-top:1.67em;margin-bottom:1.67em}"
+	cC += "h6{font-size:.67em;font-weight:bold;margin-top:2.33em;margin-bottom:2.33em}"
+	cC += "table{display:table;border-collapse:separate;border-spacing:2px;box-sizing:border-box}"
+	cC += "thead{display:table-header-group;vertical-align:middle}tbody{display:table-row-group;vertical-align:middle}tfoot{display:table-footer-group;vertical-align:middle}"
+	cC += "tr{display:table-row;vertical-align:inherit}table>tr{vertical-align:middle}td,th{display:table-cell;padding:1px;vertical-align:inherit}"
+	cC += "center{text-align:-webkit-center}"
+	cC += "th{font-weight:bold;text-align:center}caption{display:table-caption;text-align:center}"
+	cC += "col{display:table-column}colgroup{display:table-column-group}"
+	cC += "b,strong{font-weight:bold}i,em,cite,var,dfn,address{font-style:italic}u,ins{text-decoration:underline}s,strike,del{text-decoration:line-through}"
+	cC += "small{font-size:smaller}big{font-size:larger}sub{vertical-align:sub;font-size:smaller}sup{vertical-align:super;font-size:smaller}"
+	cC += "code,kbd,samp,tt,pre{font-family:monospace}pre{white-space:pre}"
+	cC += "hr{border-top:1px solid #808080;margin-top:8px;margin-bottom:8px}"
+	cC += "svg[data-cod]{display:inline-block}img{display:inline-block}a{color:#0000ee;text-decoration:underline}mark{background-color:#ffff00}"
+
+Return cC
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Run
+Calcula o estilo de todos os nos a partir da raiz do DOM.
+/*/
+Method Run( aRoot ) Class Cascade
+
+	Local oRs   := JsonObject():New()
+	Local aKid  := aRoot[ND_KID]
+	Local nI    := 0
+	Local aRs   := ::oAut:aRules
+	Local aSl   := {}
+	Local nJ    := 0
+	Local cSl   := ""
+
+	::oPse := Sheet():New()
+	For nI := 1 To Len(aRs)
+		aSl := aRs[nI][RL_SEL]
+		For nJ := 1 To Len(aSl)
+			cSl := Lower(aSl[nJ][3])
+			If "before" $ cSl .Or. "after" $ cSl
+				AAdd(::oPse:aRules, aRs[nI])
+				Exit
+			EndIf
+		Next nJ
+	Next nI
+	::lPse := (Len(::oPse:aRules) > 0)
+	::lVars := .F.
+	For nI := 1 To Len(aRs)
+		For nJ := 1 To Len(aRs[nI][RL_DEC])
+			If Left(aRs[nI][RL_DEC][nJ][DC_PRO], 2) == "--"
+				::lVars := .T.
+				Exit
+			EndIf
+		Next nJ
+		If ::lVars
+			Exit
+		EndIf
+	Next nI
+	::ScanSel()
+	// linhas repetidas (mesma assinatura e mesmo esqueleto) copiam o estilo da primeira em vez de recalcular no a no
+	::lRow := (::lPre .And. .Not. ::lPse)
+	::aRw := {}
+	::oRwF := JsonObject():New()
+	::oRwT := JsonObject():New()
+	JcHtmCIni(oRs)
+	JcHtmCDef(oRs)
+	aRoot[ND_CS] := oRs
+	For nI := 1 To Len(aKid)
+		::Walk(aKid[nI], {}, aKid, nI, oRs)
+	Next nI
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Probe
+Aplica uma unica declaracao a um estilo raiz novo e devolve o estilo (diagnostico).
+/*/
+Method Probe( cProp, cVal ) Class Cascade
+
+	Local oRs := JsonObject():New()
+
+	JcHtmCIni(oRs)
+	JcHtmCDef(oRs)
+	::SetProp(oRs, cProp, cVal, oRs)
+
+Return oRs
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Walk
+Percorre a arvore calculando o estilo de cada elemento; no de texto herda o estilo do pai.
+/*/
+Method Walk( aNo, aChain, aSibs, nIdx, oPar ) Class Cascade
+
+	Local oCs  := Nil
+	Local aKid := aNo[ND_KID]
+	Local nI   := 0
+	Local cOld := ""
+	Local cFic := ""
+	Local nOldId := 0
+	Local cAk  := ""
+	Local cPre := Nil
+	Local aTp  := Nil
+	Local lRw  := .F.
+
+	If aNo[ND_TAG] == ""
+		aNo[ND_CS] := oPar
+		Return Nil
+	EndIf
+	If aNo[ND_TAG] == "details"
+		// details sem "open" mostra so o summary
+		JcHtmCDt(aNo)
+		aKid := aNo[ND_KID]
+	EndIf
+	AAdd(aChain, {aNo, aSibs, nIdx})
+	If ::lPre
+		cPre := ::PreKey(aNo, aChain, JcHtmGt(oPar, "__sid"))
+		If ::lRow .And. Len(aKid) > 1
+			lRw := .T.
+			aTp := ::RowTpl(aNo, cPre)
+			If ValType(aTp) == "A"
+				// linha igual a uma ja calculada: copia o estilo de cada no
+				aNo[ND_CS] := aTp[ND_CS]
+				JcHtmCpSt(aTp, aNo)
+				ASize(aChain, Len(aChain) - 1)
+				Return Nil
+			EndIf
+		EndIf
+	EndIf
+	oCs := ::Compute(aNo, aChain, oPar, Nil, cPre)
+	aNo[ND_CS] := oCs
+	If aNo[ND_TAG] == "html"
+		::nRt := oCs["font-size"]
+	EndIf
+	cOld := ::cAnc
+	nOldId := ::nAncId
+	cFic := ::Fic(aNo)
+	::cAnc := cOld + cFic + " "
+	// numero da cadeia de ancestrais (fichas em ordem), para a assinatura do elemento ficar curta
+	cAk := cValToChar(nOldId) + "|" + cFic
+	If .Not. ::oAncI:hasProperty(cAk)
+		::nAncN++
+		::oAncI[cAk] := ::nAncN
+	EndIf
+	::nAncId := ::oAncI[cAk]
+	For nI := 1 To Len(aKid)
+		::Walk(aKid[nI], aChain, aKid, nI, oCs)
+	Next nI
+	::Pseudo(aNo, aChain, oCs)
+	::cAnc := cOld
+	::nAncId := nOldId
+	::BlocoEmLinha(aNo)
+	If lRw
+		::RowReg(aNo, cPre)
+	EndIf
+	ASize(aChain, Len(aChain) - 1)
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} BlocoEmLinha
+Elemento inline que envolve blocos (ex.: <b><p>...</p></b>): o navegador quebra a linha em volta dos blocos. Aqui o
+elemento passa a ser bloco, numa copia do estilo (o original e compartilhado com outros elementos).
+/*/
+Method BlocoEmLinha( aNo ) Class Cascade
+
+	Local oCs  := aNo[ND_CS]
+	Local oNew := Nil
+	Local aKid := aNo[ND_KID]
+	Local aNm  := {}
+	Local cD   := ""
+	Local nI   := 0
+	Local lBl  := .F.
+
+	If .Not. (oCs["display"] == "inline")
+		Return Nil
+	EndIf
+	For nI := 1 To Len(aKid)
+		If .Not. (aKid[nI][ND_TAG] == "") .And. ValType(aKid[nI][ND_CS]) == "J"
+			cD := aKid[nI][ND_CS]["display"]
+			If cD == "block" .Or. cD == "table" .Or. cD == "list-item" .Or. cD == "flex" .Or. cD == "grid"
+				lBl := .T.
+				Exit
+			EndIf
+		EndIf
+	Next nI
+	If .Not. lBl
+		Return Nil
+	EndIf
+	oNew := JsonObject():New()
+	aNm  := oCs:GetNames()
+	For nI := 1 To Len(aNm)
+		oNew[aNm[nI]] := oCs[aNm[nI]]
+	Next nI
+	oNew["display"] := "block"
+	::nSid++
+	oNew["__sid"] := ::nSid
+	aNo[ND_CS] := oNew
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Pseudo
+Gera os elementos ::before e ::after (propriedade content) de um elemento, depois de calculados os filhos.
+/*/
+Method Pseudo( aNo, aChain, oCs ) Class Cascade
+
+	Local aNm  := {"::before", "::after"}
+	Local nI   := 0
+	Local oPs  := Nil
+	Local cCt  := ""
+	Local cTx  := ""
+	Local aPn  := {}
+	Local aTx  := {}
+
+	If .Not. ::lPse
+		Return Nil
+	EndIf
+	For nI := 1 To 2
+		oPs := ::Compute(aNo, aChain, oCs, aNm[nI])
+		If ValType(oPs) == "J"
+			cCt := oPs["content"]
+			If ValType(cCt) == "C" .And. .Not. (cCt == "none") .And. .Not. (cCt == "normal") .And. Len(cCt) > 0
+				cTx := JcHtmCtx(cCt, aNo)
+				aPn := {aNm[nI], "", JsonObject():New(), {}, {}, oPs, Nil, Nil}
+				If Len(cTx) > 0
+					aTx := {"", cTx, JsonObject():New(), {}, {}, oPs, Nil, Nil}
+					AAdd(aPn[ND_KID], aTx)
+				EndIf
+				If nI == 1
+					ASize(aNo[ND_KID], Len(aNo[ND_KID]) + 1)
+					AIns(aNo[ND_KID], 1)
+					aNo[ND_KID][1] := aPn
+				Else
+					AAdd(aNo[ND_KID], aPn)
+				EndIf
+			EndIf
+		EndIf
+	Next nI
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCtx
+Texto de uma propriedade content: cadeias entre aspas (com escapes de barra invertida + hexadecimal), attr(nome); outros itens ignorados.
+/*/
+Static Function JcHtmCtx(cV, aNo)
+
+	Local cOut := ""
+	Local nI   := 1
+	Local nL   := Len(cV)
+	Local cC   := ""
+	Local cQ   := ""
+	Local cHx  := ""
+	Local nCp  := 0
+	Local nE   := 0
+	Local cNm  := ""
+	Local xA   := Nil
+
+	While nI <= nL
+		cC := SubStr(cV, nI, 1)
+		If cC == '"' .Or. cC == "'"
+			cQ := cC
+			nI++
+			While nI <= nL
+				cC := SubStr(cV, nI, 1)
+				If cC == cQ
+					Exit
+				ElseIf cC == "\"
+					nI++
+					cHx := ""
+					While nI <= nL .And. Len(cHx) < 6 .And. (Upper(SubStr(cV, nI, 1)) $ "0123456789ABCDEF")
+						cHx += SubStr(cV, nI, 1)
+						nI++
+					EndDo
+					If Len(cHx) > 0
+						nCp := JcHtmCtHx(cHx)
+						cOut += JcHtmCtCp(nCp)
+						If SubStr(cV, nI, 1) == " "
+							nI++
+						EndIf
+						Loop
+					Else
+						cOut += SubStr(cV, nI, 1)
+					EndIf
+				Else
+					cOut += cC
+				EndIf
+				nI++
+			EndDo
+			nI++
+		ElseIf Lower(SubStr(cV, nI, 5)) == "attr("
+			nE := At(")", cV, nI)
+			If nE > 0
+				cNm := Lower(AllTrim(SubStr(cV, nI + 5, nE - nI - 5)))
+				xA  := JcHtmGt(aNo[ND_ATT], cNm)
+				If ValType(xA) == "C"
+					cOut += xA
+				EndIf
+				nI := nE + 1
+			Else
+				nI++
+			EndIf
+		Else
+			nI++
+		EndIf
+	EndDo
+
+Return cOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCtHx
+Valor numerico de um texto hexadecimal.
+/*/
+Static Function JcHtmCtHx(cHx)
+
+	Local nR := 0
+	Local nI := 0
+
+	For nI := 1 To Len(cHx)
+		nR := (nR * 16) + (At(Upper(SubStr(cHx, nI, 1)), "0123456789ABCDEF") - 1)
+	Next nI
+
+Return nR
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCtCp
+Caractere CP-1252 para um ponto de codigo Unicode (aproximacoes para os mais comuns).
+/*/
+Static Function JcHtmCtCp(nCp)
+
+	If nCp >= 32 .And. nCp <= 255
+		Return Chr(nCp)
+	EndIf
+	Do Case
+	Case nCp == 8226 .Or. nCp == 9679 .Or. nCp == 9642
+		Return Chr(149)
+	Case nCp == 8211
+		Return Chr(150)
+	Case nCp == 8212
+		Return Chr(151)
+	Case nCp == 8216 .Or. nCp == 8217
+		Return Chr(146)
+	Case nCp == 8220 .Or. nCp == 8221
+		Return Chr(147)
+	Case nCp == 8230
+		Return Chr(133)
+	Case nCp == 8364
+		Return Chr(128)
+	Case nCp == 8482
+		Return Chr(153)
+	Case nCp == 8594 .Or. nCp == 9654
+		Return ">"
+	Case nCp == 8592 .Or. nCp == 9664
+		Return "<"
+	Case nCp == 10003 .Or. nCp == 10004
+		Return "v"
+	Case nCp == 10 .Or. nCp == 13
+		Return " "
+	EndCase
+
+Return ""
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Compute
+Estilo computado de um elemento.
+/*/
+Method Compute( aNo, aChain, oPar, cPse, cPreK ) Class Cascade
+
+	Local oCs   := Nil
+	Local aM    := {}
+	Local aNm   := {}
+	Local aDi   := {}
+	Local aU    := {}
+	Local nI    := 0
+	Local cK    := ""
+	Local cPr   := ""
+	Local cStl  := JcHtmGt(aNo[ND_ATT], "style")
+	Local aCh   := aChain
+	Local xSid  := JcHtmGt(oPar, "__sid")
+	Local cKey  := ""
+	Local oSeen := Nil
+	Local lPse  := (ValType(cPse) == "C" .And. Len(cPse) > 0)
+	Local cPre  := ""
+
+	If lPse
+		aCh := Array(Len(aChain))
+		For nI := 1 To Len(aChain)
+			aCh[nI] := aChain[nI]
+		Next nI
+		aCh[Len(aCh)] := {aChain[Len(aChain)][1], aChain[Len(aChain)][2], aChain[Len(aChain)][3], cPse}
+		cStl := Nil
+		::Collect(::oPse, 1, aNo, aCh, @aM)
+		If Len(aM) == 0
+			Return Nil
+		EndIf
+	EndIf
+	If ValType(cStl) == "C"
+		If "--" $ cStl
+			::lVars := .T.
+		EndIf
+	EndIf
+	// elemento com a mesma assinatura (estilo do pai, ancestrais, tag, atributos e contexto estrutural) tem o mesmo estilo
+	If ::lPre .And. .Not. lPse
+		If ValType(cPreK) == "C"
+			cPre := cPreK
+		Else
+			cPre := ::PreKey(aNo, aChain, xSid)
+		EndIf
+		If ::oPreI:hasProperty(cPre)
+			Return ::aCchV[::oPreI[cPre]]
+		EndIf
+	EndIf
+	If .Not. lPse
+		::Collect(::oUA, 0, aNo, aChain, @aM)
+		::Hints(aNo, aChain, @aM)
+		::Collect(::oAut, 1, aNo, aChain, @aM)
+	EndIf
+	If ValType(cStl) == "C"
+		aDi := ::oU:Dcl(cStl)
+		For nI := 1 To Len(aDi)
+			AAdd(aM, {JcHtmCKey(1, aDi[nI][DC_IMP], 1000000), 999999999, aDi[nI][DC_PRO], aDi[nI][DC_VAL]})
+		Next nI
+	EndIf
+	aM := JcHtmCSo(aM)
+
+	// estilos iguais (mesmo pai e mesmas declaracoes) compartilham o resultado
+	cKey := cValToChar(xSid) + "|"
+	For nI := 1 To Len(aM)
+		cKey += aM[nI][3] + ":" + aM[nI][4] + ";"
+	Next nI
+	If ::oCchI:hasProperty(cKey)
+		If Len(cPre) > 0
+			::oPreI[cPre] := ::oCchI[cKey]
+		EndIf
+		Return ::aCchV[::oCchI[cKey]]
+	EndIf
+
+	// declaracoes repetidas da mesma propriedade: so vale a ultima valida (valor invalido, como um marcador de template
+	// nao preenchido, e descartado antes, como no navegador)
+	oSeen := JsonObject():New()
+	For nI := Len(aM) To 1 Step -1
+		cPr := aM[nI][3]
+		If .Not. oSeen:hasProperty(cPr) .And. JcHtmCVl(cPr, aM[nI][4])
+			oSeen[cPr] := .T.
+			AAdd(aU, aM[nI])
+		EndIf
+	Next nI
+	aM := {}
+	For nI := Len(aU) To 1 Step -1
+		AAdd(aM, aU[nI])
+	Next nI
+
+	oCs := JsonObject():New()
+	JcHtmCDef(oCs)
+	If ::lVars
+		aNm := oPar:getNames()
+		For nI := 1 To Len(aNm)
+			cK := aNm[nI]
+			If JcHtmCInh(cK)
+				oCs[cK] := oPar[cK]
+			EndIf
+		Next nI
+	Else
+		For nI := 1 To Len(::aInh)
+			cK := ::aInh[nI]
+			oCs[cK] := oPar[cK]
+		Next nI
+	EndIf
+
+	For nI := 1 To Len(aM)
+		cPr := aM[nI][3]
+		If Left(cPr, 2) == "--"
+			oCs[cPr] := JcHtmCVr(aM[nI][4], oCs)
+		EndIf
+	Next nI
+	For nI := 1 To Len(aM)
+		cPr := aM[nI][3]
+		If JcHtmCFnt(cPr)
+			::SetProp(oCs, cPr, JcHtmCVr(aM[nI][4], oCs), oPar)
+		EndIf
+	Next nI
+	// Chrome: o tamanho padrao de quem usa so a familia generica "monospace" e 13px, nao 16px (vale enquanto nenhum
+	// tamanho absoluto foi declarado)
+	If ValType(oPar["mono-def"]) == "L" .And. oCs["mono-def"] != oPar["mono-def"] .And. .Not. oCs["fs-abs"]
+		If oCs["mono-def"]
+			oCs["font-size"] := (oCs["font-size"] * 13) / 16
+		Else
+			oCs["font-size"] := (oCs["font-size"] * 16) / 13
+		EndIf
+	EndIf
+	For nI := 1 To Len(aM)
+		cPr := aM[nI][3]
+		If .Not. (Left(cPr, 2) == "--") .And. .Not. JcHtmCFnt(cPr)
+			::SetProp(oCs, cPr, JcHtmCVr(aM[nI][4], oCs), oPar)
+		EndIf
+	Next nI
+
+	If .Not. lPse
+		::WkAlign(oCs, oPar)
+	EndIf
+	::nSid++
+	oCs["__sid"] := ::nSid
+	AAdd(::aCchV, oCs)
+	::oCchI[cKey] := Len(::aCchV)
+	If Len(cPre) > 0
+		::oPreI[cPre] := Len(::aCchV)
+	EndIf
+
+Return oCs
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} WkAlign
+Alinhamento -webkit-center/-webkit-right (atributo align de div/td/p e <center>): o Chrome tambem posiciona blocos e tabelas
+filhos menores que o pai (margens laterais zero viram automaticas), nao so o texto.
+/*/
+Method WkAlign( oCs, oPar ) Class Cascade
+
+	Local cWk := oPar["wk-al"]
+	Local cD  := oCs["display"]
+	Local cP  := oPar["display"]
+	Local cPs := oCs["position"]
+
+	If .Not. (ValType(cWk) == "C") .Or. Len(cWk) == 0
+		Return Nil
+	EndIf
+	// tabela nao herda o alinhamento -webkit-* do pai: o texto das celulas volta ao padrao (esquerda); a tabela em si continua posicionada
+	If (cD == "table" .Or. cD == "inline-table") .And. oCs["wk-al"] == cWk
+		oCs["text-align"] := "left"
+		oCs["wk-al"] := ""
+	EndIf
+	If .Not. (ValType(cP) == "C") .Or. .Not. ("," + cP + "," $ ",block,list-item,table-cell,inline-block,flow-root,")
+		Return Nil
+	EndIf
+	If .Not. (cD == "block" .Or. cD == "table" .Or. cD == "list-item")
+		Return Nil
+	EndIf
+	If oCs["float"] == "left" .Or. oCs["float"] == "right" .Or. cPs == "absolute" .Or. cPs == "fixed"
+		Return Nil
+	EndIf
+	If .Not. (ValType(oCs["margin-left"]) == "N" .And. ValType(oCs["margin-right"]) == "N")
+		Return Nil
+	EndIf
+	If oCs["margin-left"] <> 0 .Or. oCs["margin-right"] <> 0
+		Return Nil
+	EndIf
+	oCs["margin-left"] := "auto"
+	If cWk == "c"
+		oCs["margin-right"] := "auto"
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} RowTpl
+Procura uma linha ja calculada igual a esta (mesma assinatura do elemento e mesmo esqueleto: tags, atributos e estrutura; o
+texto muda). Devolve o no modelo ou Nil.
+/*/
+Method RowTpl( aNo, cPre ) Class Cascade
+
+	Local nF  := 0
+	Local cSk := ""
+	Local cK2 := ""
+	Local aE  := Nil
+
+	::cSkL := ""
+	If .Not. ::oRwF:hasProperty(cPre)
+		Return Nil
+	EndIf
+	cSk := JcHtmSk(aNo)
+	cK2 := cPre + "#" + cSk
+	If ::oRwT:hasProperty(cK2)
+		Return ::aRw[::oRwT[cK2]][1]
+	EndIf
+	nF := ::oRwF[cPre]
+	aE := ::aRw[nF]
+	If .Not. (ValType(aE[2]) == "C")
+		aE[2] := JcHtmSk(aE[1])
+	EndIf
+	If aE[2] == cSk
+		::oRwT[cK2] := nF
+		Return aE[1]
+	EndIf
+	::cSkL := cK2
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} RowReg
+Guarda um elemento ja calculado como modelo de linha (o primeiro de cada assinatura, ou o de um esqueleto novo).
+/*/
+Method RowReg( aNo, cPre ) Class Cascade
+
+	If .Not. ::oRwF:hasProperty(cPre)
+		AAdd(::aRw, {aNo, Nil})
+		::oRwF[cPre] := Len(::aRw)
+	ElseIf Len(::cSkL) > 0
+		AAdd(::aRw, {aNo, Nil})
+		::oRwT[::cSkL] := Len(::aRw)
+	EndIf
+	::cSkL := ""
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmSk
+Esqueleto de uma subarvore: tags, atributos e estrutura; texto so conta se vazio ou nao (:empty).
+/*/
+Static Function JcHtmSk(aNo)
+
+	Local aKid := aNo[ND_KID]
+	Local aNm  := {}
+	Local cR   := ""
+	Local cV   := ""
+	Local nI   := 0
+
+	If aNo[ND_TAG] == ""
+		If Len(aNo[ND_TXT]) > 0
+			Return "t"
+		EndIf
+		Return "e"
+	EndIf
+	// o esqueleto de cada elemento e montado uma vez e fica num item a mais do no (os pais pedem o dos filhos de novo)
+	If Len(aNo) > ND_SIZE
+		Return aNo[ND_SIZE + 1]
+	EndIf
+	aNm := aNo[ND_ATT]:getNames()
+	cR  := "<" + aNo[ND_TAG]
+	For nI := 1 To Len(aNm)
+		cV := cValToChar(aNo[ND_ATT][aNm[nI]])
+		// valor longo (imagem em base64) entra pela assinatura, para nao copiar megabytes a cada nivel
+		If Len(cV) > 120
+			cV := cValToChar(Len(cV)) + ":" + MD5(cV, 2)
+		EndIf
+		cR += " " + aNm[nI] + "=" + cV
+	Next nI
+	cR += ">"
+	For nI := 1 To Len(aKid)
+		cR += JcHtmSk(aKid[nI])
+	Next nI
+	cR += "/"
+	AAdd(aNo, cR)
+
+Return cR
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCpSt
+Copia o estilo (ND_CS) de cada no da subarvore modelo para a subarvore igual; no de texto herda o estilo do pai.
+/*/
+Static Function JcHtmCpSt(aOr, aDs)
+
+	Local aKs := aOr[ND_KID]
+	Local aKd := aDs[ND_KID]
+	Local nI  := 0
+
+	For nI := 1 To Len(aKs)
+		If aKs[nI][ND_TAG] == ""
+			aKd[nI][ND_CS] := aDs[ND_CS]
+		Else
+			aKd[nI][ND_CS] := aKs[nI][ND_CS]
+			If Len(aKs[nI][ND_KID]) > 0
+				JcHtmCpSt(aKs[nI], aKd[nI])
+			EndIf
+		EndIf
+	Next nI
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Fic
+Ficha do elemento para o filtro de ancestrais (tag, id, classes); guardada por tag, id e classe iguais.
+/*/
+Method Fic( aNo ) Class Cascade
+
+	Local cId  := JcHtmGt(aNo[ND_ATT], "id")
+	Local cCl  := JcHtmGt(aNo[ND_ATT], "class")
+	Local cK   := ""
+
+	If .Not. (ValType(cId) == "C")
+		cId := ""
+	EndIf
+	If .Not. (ValType(cCl) == "C")
+		cCl := ""
+	EndIf
+	cK := aNo[ND_TAG] + "|" + cId + "|" + cCl
+	If .Not. ::oFic:hasProperty(cK)
+		::oFic[cK] := JcHtmCAn(aNo)
+	EndIf
+
+Return ::oFic[cK]
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} ScanSel
+Examina os seletores das folhas: decide se a assinatura de elemento pode ser usada (nao quando ha seletor de atributo) e que
+contexto de posicao ela precisa incluir (nth, first/last-child, irmao adjacente, :empty).
+/*/
+Method ScanSel() Class Cascade
+
+	Local aSh  := {::oUA, ::oAut}
+	Local nS   := 0
+	Local nI   := 0
+	Local nJ   := 0
+	Local aRs  := {}
+	Local aSl  := {}
+	Local cSl  := ""
+	Local lAtt := .F.
+	Local nPos := 0
+
+	::lNthK := .F.
+	::lFlK  := .F.
+	::lAdjK := .F.
+	::lEmpK := .F.
+	For nS := 1 To 2
+		aRs := aSh[nS]:aRules
+		For nI := 1 To Len(aRs)
+			aSl := aRs[nI][RL_SEL]
+			For nJ := 1 To Len(aSl)
+				cSl := Lower(aSl[nJ][3])
+				If "[" $ cSl
+					// atributo no proprio elemento (ultimo composto) e coberto pela assinatura; em ancestral nao
+					nPos := Max(Max(RAt(" ", cSl), RAt(">", cSl)), Max(RAt("+", cSl), RAt("~", cSl)))
+					If "(" $ cSl .Or. At("[", cSl) < nPos
+						lAtt := .T.
+					EndIf
+				EndIf
+				If ":nth" $ cSl .Or. "-of-type" $ cSl .Or. "~" $ cSl
+					::lNthK := .T.
+				EndIf
+				If ":first-child" $ cSl .Or. ":last-child" $ cSl .Or. ":only-child" $ cSl
+					::lFlK := .T.
+				EndIf
+				If "+" $ cSl
+					::lAdjK := .T.
+				EndIf
+				If ":empty" $ cSl
+					::lEmpK := .T.
+				EndIf
+			Next nJ
+		Next nI
+	Next nS
+	::lPre := .Not. lAtt
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} PreKey
+Assinatura de um elemento: estilo do pai, fichas dos ancestrais, tag, todos os atributos e o contexto de posicao que os
+seletores das folhas usam.
+/*/
+Method PreKey( aNo, aChain, xSid ) Class Cascade
+
+	Local cK   := cValToChar(xSid) + "|" + cValToChar(::nAncId) + "|" + aNo[ND_TAG] + "|"
+	Local aNm  := aNo[ND_ATT]:getNames()
+	Local nI   := 0
+	Local nJ   := 0
+	Local aLst := aChain[Len(aChain)]
+	Local aSib := aLst[2]
+	Local nIdx := aLst[3]
+	Local nBef := 0
+	Local nAft := 0
+	Local aTb  := {}
+	Local cTag := aNo[ND_TAG]
+
+	For nI := 1 To Len(aNm)
+		cK += aNm[nI] + "=" + cValToChar(aNo[ND_ATT][aNm[nI]]) + ";"
+	Next nI
+	If cTag == "td" .Or. cTag == "th"
+		For nI := Len(aChain) To 1 Step -1
+			If aChain[nI][1][ND_TAG] == "table"
+				aTb := aChain[nI][1]
+				Exit
+			EndIf
+		Next nI
+		If Len(aTb) > 0
+			cK += "|t:" + JcHtmAt(aTb, "cellpadding") + ":" + JcHtmAt(aTb, "border")
+		EndIf
+	EndIf
+	If ::lNthK
+		For nJ := 1 To Len(aSib)
+			If .Not. (aSib[nJ][ND_TAG] == "")
+				If nJ < nIdx
+					nBef++
+				ElseIf nJ > nIdx
+					nAft++
+				EndIf
+			EndIf
+		Next nJ
+		cK += "|n:" + cValToChar(nBef) + "/" + cValToChar(nAft)
+	ElseIf ::lFlK .Or. ::lAdjK
+		nBef := 0
+		For nJ := nIdx - 1 To 1 Step -1
+			If .Not. (aSib[nJ][ND_TAG] == "")
+				nBef := nJ
+				Exit
+			EndIf
+		Next nJ
+		If ::lFlK
+			nAft := 0
+			For nJ := nIdx + 1 To Len(aSib)
+				If .Not. (aSib[nJ][ND_TAG] == "")
+					nAft := nJ
+					Exit
+				EndIf
+			Next nJ
+			cK += "|fl:"
+			If nBef > 0
+				cK += "1"
+			Else
+				cK += "0"
+			EndIf
+			If nAft > 0
+				cK += "1"
+			Else
+				cK += "0"
+			EndIf
+		EndIf
+		If ::lAdjK .And. nBef > 0
+			cK += "|p:" + JcHtmCAn(aSib[nBef])
+		EndIf
+	EndIf
+	If ::lEmpK
+		If Len(aNo[ND_KID]) > 0
+			cK += "|e:1"
+		Else
+			cK += "|e:0"
+		EndIf
+	EndIf
+
+Return cK
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCAn
+Fichas de um elemento para o filtro de ancestrais: " tag #id .classe .classe" (cada uma separada por espaco).
+/*/
+Static Function JcHtmCAn(aNo)
+
+	Local cR := aNo[ND_TAG]
+	Local cV := JcHtmGt(aNo[ND_ATT], "id")
+	Local aC := {}
+	Local nI := 0
+
+	If ValType(cV) == "C" .And. Len(cV) > 0
+		cR += " #" + cV
+	EndIf
+	cV := JcHtmGt(aNo[ND_ATT], "class")
+	If ValType(cV) == "C" .And. Len(cV) > 0
+		cV := StrTran(StrTran(StrTran(cV, Chr(9), " "), Chr(10), " "), Chr(13), " ")
+		aC := JcHtmCSp(cV)
+		For nI := 1 To Len(aC)
+			cR += " ." + aC[nI]
+		Next nI
+	EndIf
+
+Return cR
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCSp
+Palavras de um texto separadas por espacos.
+/*/
+Static Function JcHtmCSp(cV)
+
+	Local aOut := {}
+	Local nP   := 1
+	Local nQ   := 0
+	Local nL   := Len(cV)
+
+	While nP <= nL
+		If SubStr(cV, nP, 1) == " "
+			nP++
+		Else
+			nQ := At(" ", cV, nP)
+			If nQ == 0
+				nQ := nL + 1
+			EndIf
+			AAdd(aOut, SubStr(cV, nP, nQ - nP))
+			nP := nQ + 1
+		EndIf
+	EndDo
+
+Return aOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmAnc
+Condicao necessaria para o seletor casar: cada composto que e ancestral (combinador " " ou ">" depois dele) precisa ter
+sua tag, id e primeira classe entre as fichas dos ancestrais cAnc. Falso = o seletor nao pode casar.
+/*/
+Static Function JcHtmAnc(aCmp, cAnc)
+
+	Local nI   := 0
+	Local nN   := Len(aCmp)
+	Local aCp  := {}
+	Local cNx  := ""
+
+	For nI := 1 To nN - 1
+		cNx := aCmp[nI + 1][CP_COMB]
+		If cNx == " " .Or. cNx == ">"
+			aCp := aCmp[nI]
+			If Len(aCp[CP_ID]) > 0
+				If .Not. (" #" + aCp[CP_ID] + " " $ cAnc)
+					Return .F.
+				EndIf
+			EndIf
+			If Len(aCp[CP_CLS]) > 0
+				If .Not. (" ." + aCp[CP_CLS][1] + " " $ cAnc)
+					Return .F.
+				EndIf
+			EndIf
+			If Len(aCp[CP_TAG]) > 0 .And. .Not. (aCp[CP_TAG] == "*")
+				If .Not. (" " + aCp[CP_TAG] + " " $ cAnc)
+					Return .F.
+				EndIf
+			EndIf
+		EndIf
+	Next nI
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCSo
+Ordena as declaracoes {chave, ordem, propriedade, valor} por chave e ordem. Usa um vetor numerico composto
+(chave * 4096 + ordem) * 1024 + posicao, ordenado com ASort nativo (sem bloco de codigo), que e bem mais rapido.
+/*/
+Static Function JcHtmCSo(aM)
+
+	Local nN   := Len(aM)
+	Local aK   := Array(nN)
+	Local aOut := Array(nN)
+	Local nI   := 0
+	Local nOrd := 0
+	Local nP   := 0
+
+	If nN < 2
+		Return aM
+	EndIf
+	If nN >= 1024
+		ASort(aM, , , {|a, b| a[1] < b[1] .Or. (a[1] == b[1] .And. a[2] < b[2])})
+		Return aM
+	EndIf
+	For nI := 1 To nN
+		nOrd := Min(aM[nI][2], 4095)
+		aK[nI] := (((aM[nI][1] * 4096) + nOrd) * 1024) + nI
+	Next nI
+	ASort(aK)
+	For nI := 1 To nN
+		nP := Mod(aK[nI], 1024)
+		aOut[nI] := aM[nP]
+	Next nI
+
+Return aOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCCd
+Indices das regras candidatas para um elemento (por id, classes, tag e universais), sem repeticao.
+/*/
+Static Function JcHtmCCd(oSh, cTag, cCls, cId, nRules)
+
+	Local aOut  := {}
+	Local aSeen := Array(nRules)
+	Local aL    := {}
+	Local nI    := 0
+	Local nP    := 1
+	Local nQ    := 0
+	Local cK    := ""
+	Local cW    := ""
+
+	aL := oSh:aIdxU
+	For nI := 1 To Len(aL)
+		If .Not. (ValType(aSeen[aL[nI]]) == "L")
+			aSeen[aL[nI]] := .T.
+			AAdd(aOut, aL[nI])
+		EndIf
+	Next nI
+	cK := "t:" + cTag
+	If oSh:oIdx:hasProperty(cK)
+		aL := oSh:oIdx[cK]
+		For nI := 1 To Len(aL)
+			If .Not. (ValType(aSeen[aL[nI]]) == "L")
+				aSeen[aL[nI]] := .T.
+				AAdd(aOut, aL[nI])
+			EndIf
+		Next nI
+	EndIf
+	If Len(cId) > 0
+		cK := "i:" + cId
+		If oSh:oIdx:hasProperty(cK)
+			aL := oSh:oIdx[cK]
+			For nI := 1 To Len(aL)
+				If .Not. (ValType(aSeen[aL[nI]]) == "L")
+					aSeen[aL[nI]] := .T.
+					AAdd(aOut, aL[nI])
+				EndIf
+			Next nI
+		EndIf
+	EndIf
+	// classes do elemento (texto " a b c ")
+	nP := 2
+	While nP <= Len(cCls)
+		nQ := At(" ", cCls, nP)
+		If nQ == 0
+			Exit
+		EndIf
+		If nQ > nP
+			cW := SubStr(cCls, nP, nQ - nP)
+			cK := "c:" + cW
+			If oSh:oIdx:hasProperty(cK)
+				aL := oSh:oIdx[cK]
+				For nI := 1 To Len(aL)
+					If .Not. (ValType(aSeen[aL[nI]]) == "L")
+						aSeen[aL[nI]] := .T.
+						AAdd(aOut, aL[nI])
+					EndIf
+				Next nI
+			EndIf
+		EndIf
+		nP := nQ + 1
+	EndDo
+
+Return aOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Collect
+Acrescenta em aM as declaracoes das regras da folha que casam com o elemento: {chave, ordem, propriedade, valor}.
+/*/
+Method Collect( oSh, nOri, aNo, aChain, aM ) Class Cascade
+
+	Local aRs   := oSh:aRules
+	Local aR    := {}
+	Local aSl   := {}
+	Local aDc   := {}
+	Local nI    := 0
+	Local nJ    := 0
+	Local nK    := 0
+	Local nBest := 0
+	Local cKt   := ""
+	Local cKc   := ""
+	Local cKi   := ""
+	Local cNdT  := aNo[ND_TAG]
+	Local cNdC  := JcHtmGt(aNo[ND_ATT], "class")
+	Local cNdI  := JcHtmGt(aNo[ND_ATT], "id")
+	Local aCand := {}
+
+	If .Not. (ValType(cNdC) == "C")
+		cNdC := ""
+	EndIf
+	If .Not. (ValType(cNdI) == "C")
+		cNdI := ""
+	EndIf
+	cNdC := " " + StrTran(StrTran(StrTran(cNdC, Chr(9), " "), Chr(10), " "), Chr(13), " ") + " "
+
+	If ValType(oSh:oIdx) == "U" .Or. oSh:nIdxN <> Len(aRs)
+		oSh:BuildIdx()
+	EndIf
+	aCand := JcHtmCCd(oSh, cNdT, cNdC, cNdI, Len(aRs))
+
+	For nK := 1 To Len(aCand)
+		nI    := aCand[nK]
+		aR    := aRs[nI]
+		aSl   := aR[RL_SEL]
+		nBest := -1
+		For nJ := 1 To Len(aSl)
+			If aSl[nJ][2] > nBest
+				cKt := aSl[nJ][4]
+				cKc := aSl[nJ][5]
+				cKi := aSl[nJ][6]
+				If Len(cKt) > 0 .And. .Not. (cKt == "*") .And. .Not. (cKt == cNdT)
+					Loop
+				EndIf
+				If Len(cKc) > 0 .And. .Not. (" " + cKc + " " $ cNdC)
+					Loop
+				EndIf
+				If Len(cKi) > 0 .And. .Not. (cKi == cNdI)
+					Loop
+				EndIf
+				If JcHtmAnc(aSl[nJ][1], ::cAnc) .And. JcHtmMSel(aSl[nJ][1], aChain)
+					nBest := aSl[nJ][2]
+				EndIf
+			EndIf
+		Next nJ
+		If nBest >= 0
+			aDc := aR[RL_DEC]
+			For nJ := 1 To Len(aDc)
+				AAdd(aM, {JcHtmCKey(nOri, aDc[nJ][DC_IMP], nBest), aR[RL_ORD], aDc[nJ][DC_PRO], aDc[nJ][DC_VAL]})
+			Next nJ
+		EndIf
+	Next nK
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Hints
+Dicas de apresentacao dos atributos HTML (width, align, bgcolor, cellpadding...), com a menor prioridade.
+/*/
+Method Hints( aNo, aChain, aM ) Class Cascade
+
+	Local cTag := aNo[ND_TAG]
+	Local cV   := ""
+	Local aTb  := {}
+	Local nI   := 0
+
+	cV := JcHtmAt(aNo, "width")
+	If Len(cV) > 0 .And. "," + cTag + "," $ ",table,td,th,img,svg,col,colgroup,hr,div,"
+		AAdd(aM, {JcHtmCKey(0, .F., 50000000), 0, "width", JcHtmPx(cV)})
+	EndIf
+	cV := JcHtmAt(aNo, "height")
+	If Len(cV) > 0 .And. "," + cTag + "," $ ",table,td,th,tr,img,svg,"
+		AAdd(aM, {JcHtmCKey(0, .F., 50000000), 0, "height", JcHtmPx(cV)})
+	EndIf
+	cV := Lower(JcHtmAt(aNo, "align"))
+	If Len(cV) > 0
+		If cTag == "table"
+			If cV == "center"
+				AAdd(aM, {JcHtmCKey(0, .F., 50000000), 0, "margin-left", "auto"})
+				AAdd(aM, {JcHtmCKey(0, .F., 50000000), 0, "margin-right", "auto"})
+			ElseIf cV == "right" .Or. cV == "left"
+				AAdd(aM, {JcHtmCKey(0, .F., 50000000), 0, "float", cV})
+			EndIf
+		ElseIf cTag == "img" .And. (cV == "left" .Or. cV == "right")
+			AAdd(aM, {JcHtmCKey(0, .F., 50000000), 0, "float", cV})
+		ElseIf "," + cTag + "," $ ",div,p,td,th,tr,thead,tbody,tfoot,h1,h2,h3,h4,h5,h6,caption,col,colgroup,"
+			If cV == "center" .Or. cV == "left" .Or. cV == "right"
+				cV := "-webkit-" + cV
+			EndIf
+			AAdd(aM, {JcHtmCKey(0, .F., 50000000), 0, "text-align", cV})
+		EndIf
+	EndIf
+	cV := Lower(JcHtmAt(aNo, "valign"))
+	If Len(cV) > 0
+		AAdd(aM, {JcHtmCKey(0, .F., 50000000), 0, "vertical-align", cV})
+	EndIf
+	cV := JcHtmAt(aNo, "bgcolor")
+	If Len(cV) > 0
+		AAdd(aM, {JcHtmCKey(0, .F., 50000000), 0, "background-color", JcHtmHc(cV)})
+	EndIf
+	If Len(JcHtmAt(aNo, "nowrap")) > 0 .Or. aNo[ND_ATT]:hasProperty("nowrap")
+		AAdd(aM, {JcHtmCKey(0, .F., 50000000), 0, "white-space", "nowrap"})
+	EndIf
+	If cTag == "font"
+		cV := JcHtmAt(aNo, "color")
+		If Len(cV) > 0
+			AAdd(aM, {JcHtmCKey(0, .F., 50000000), 0, "color", JcHtmHc(cV)})
+		EndIf
+		cV := JcHtmAt(aNo, "face")
+		If Len(cV) > 0
+			AAdd(aM, {JcHtmCKey(0, .F., 50000000), 0, "font-family", cV})
+		EndIf
+		cV := JcHtmAt(aNo, "size")
+		If Len(cV) > 0 .And. Val(cV) >= 1 .And. Val(cV) <= 7
+			AAdd(aM, {JcHtmCKey(0, .F., 50000000), 0, "font-size", {"x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large"}[Int(Val(cV))]})
+		EndIf
+	EndIf
+	If cTag == "table"
+		cV := JcHtmAt(aNo, "border")
+		If Len(cV) > 0 .And. Val(cV) > 0
+			AAdd(aM, {JcHtmCKey(0, .F., 50000000), 0, "border", JcHtmTr(cValToChar(Val(cV))) + "px solid #808080"})
+		EndIf
+		cV := JcHtmAt(aNo, "cellspacing")
+		If Len(cV) > 0
+			AAdd(aM, {JcHtmCKey(0, .F., 50000000), 0, "border-spacing", JcHtmTr(cValToChar(Val(cV))) + "px"})
+		EndIf
+	EndIf
+	If cTag == "td" .Or. cTag == "th"
+		For nI := Len(aChain) To 1 Step -1
+			If aChain[nI][1][ND_TAG] == "table"
+				aTb := aChain[nI][1]
+				Exit
+			EndIf
+		Next nI
+		If Len(aTb) > 0
+			cV := JcHtmAt(aTb, "cellpadding")
+			If Len(cV) > 0
+				AAdd(aM, {JcHtmCKey(0, .F., 50000000), 0, "padding", JcHtmTr(cValToChar(Val(cV))) + "px"})
+			EndIf
+			cV := JcHtmAt(aTb, "border")
+			If Len(cV) > 0 .And. Val(cV) > 0
+				AAdd(aM, {JcHtmCKey(0, .F., 50000000), 0, "border", "1px solid #808080"})
+			EndIf
+		EndIf
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Ctx
+Contexto de unidades relativas do elemento: {fonte, fonte raiz, vw, vh}.
+/*/
+Method Ctx( oCs ) Class Cascade
+Return {oCs["font-size"], ::nRt, ::nVw, ::nVh}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Sides
+Aplica um atalho de 1 a 4 valores (margin, padding, border-width/style/color) aos quatro lados.
+cSuf e o sufixo da propriedade ("" para margin/padding, "-width", "-style", "-color" para border).
+/*/
+Method Sides( oCs, cBase, cVal, cSuf ) Class Cascade
+
+	Local aT   := ::oU:Tok(cVal)
+	Local aQ   := JcHtmCQd(aT)
+	Local aLd  := {"top", "right", "bottom", "left"}
+	Local nI   := 0
+	Local cPr  := ""
+	Local aCx  := Nil
+	Local cL   := ""
+	Local xV   := Nil
+
+	If Len(aT) == 0
+		Return Nil
+	EndIf
+	// margin e padding sao os atalhos mais usados: grava os quatro lados aqui, com a mesma regra do SetProp, sem uma chamada
+	// por lado
+	If cBase == "margin" .Or. cBase == "padding"
+		aCx := ::Ctx(oCs)
+		For nI := 1 To 4
+			cL := Lower(JcHtmTr(aQ[nI]))
+			If .Not. (cL == "inherit" .Or. cL == "initial" .Or. cL == "unset" .Or. cL == "revert")
+				xV := ::oU:Dim(cL, aCx)
+				If .Not. (ValType(xV) == "U")
+					oCs[cBase + "-" + aLd[nI]] := xV
+				ElseIf cL == "auto"
+					oCs[cBase + "-" + aLd[nI]] := "auto"
+				EndIf
+			EndIf
+		Next nI
+		Return Nil
+	EndIf
+	For nI := 1 To 4
+		If cBase == "border"
+			cPr := "border-" + aLd[nI] + cSuf
+		Else
+			cPr := cBase + "-" + aLd[nI]
+		EndIf
+		::SetProp(oCs, cPr, aQ[nI], Nil)
+	Next nI
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} SetBorder
+Atalho border / border-<lado>: largura, estilo e cor (nesta ordem ou em qualquer ordem).
+/*/
+Method SetBorder( oCs, aSides, cVal ) Class Cascade
+
+	Local aT  := ::oU:Tok(cVal)
+	Local nI  := 0
+	Local nJ  := 0
+	Local cT  := ""
+	Local xW  := 2.25
+	Local cSt := "none"
+	Local xC  := -2
+	Local xD  := Nil
+	Local aCx := ::Ctx(oCs)
+
+	For nI := 1 To Len(aT)
+		cT := Lower(aT[nI])
+		If "," + cT + "," $ ",none,hidden,dotted,dashed,solid,double,groove,ridge,inset,outset,"
+			cSt := cT
+		ElseIf cT == "thin"
+			xW := 0.75
+		ElseIf cT == "medium"
+			xW := 2.25
+		ElseIf cT == "thick"
+			xW := 3.75
+		Else
+			xD := ::oU:Dim(cT, aCx)
+			If ValType(xD) == "N"
+				xW := xD
+			Else
+				xD := ::oU:Col(cT)
+				If ValType(xD) == "N"
+					xC := xD
+				EndIf
+			EndIf
+		EndIf
+	Next nI
+	For nJ := 1 To Len(aSides)
+		oCs["border-" + aSides[nJ] + "-width"] := xW
+		oCs["border-" + aSides[nJ] + "-style"] := cSt
+		oCs["border-" + aSides[nJ] + "-color"] := xC
+	Next nJ
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} SetProp
+Aplica uma declaracao ao estilo computado (expande atalhos e converte unidades).
+/*/
+Method SetProp( oCs, cProp, cVal, oPar ) Class Cascade
+
+	Local cV   := JcHtmTr(cVal)
+	Local cL   := Lower(cV)
+	Local aT   := {}
+	Local aCx  := ::Ctx(oCs)
+	Local xV   := Nil
+	Local nI   := 0
+	Local cTok := ""
+	Local aLd  := {"top", "right", "bottom", "left"}
+	Local nP   := 0
+	Local cWk  := ""
+
+	If cL == "inherit"
+		If ValType(oPar) == "J" .And. oPar:hasProperty(cProp)
+			oCs[cProp] := oPar[cProp]
+			If cProp == "text-align"
+				oCs["wk-al"] := oPar["wk-al"]
+			EndIf
+		EndIf
+		Return Nil
+	EndIf
+	If cL == "initial" .Or. cL == "unset" .Or. cL == "revert"
+		Return Nil
+	EndIf
+
+	Do Case
+	Case cProp == "display"
+		// valor invalido (ex.: marcador de template "!ds_update!") e ignorado, como no navegador: vale a declaracao anterior
+		If JcHtmCOk(cProp, Lower(::oU:Tok(cV)[1]))
+			oCs["display"] := Lower(::oU:Tok(cV)[1])
+		EndIf
+	Case cProp == "position" .Or. cProp == "float" .Or. cProp == "clear" .Or. cProp == "visibility" .Or. cProp == "box-sizing" .Or. cProp == "table-layout" .Or. cProp == "border-collapse" .Or. cProp == "text-transform" .Or. cProp == "direction" .Or. cProp == "overflow-wrap" .Or. cProp == "word-wrap" .Or. cProp == "word-break"
+		If cProp == "word-wrap"
+			cProp := "overflow-wrap"
+		EndIf
+		If JcHtmCOk(cProp, Lower(::oU:Tok(cV)[1]))
+			oCs[cProp] := Lower(::oU:Tok(cV)[1])
+		EndIf
+	Case cProp == "filter"
+		oCs["filter"] := Lower(cV)
+	Case cProp == "list-style" .Or. cProp == "list-style-type"
+		aT := ::oU:Tok(cL)
+		For nI := 1 To Len(aT)
+			If "," + aT[nI] + "," $ ",none,disc,circle,square,decimal,decimal-leading-zero,lower-alpha,upper-alpha,lower-latin,upper-latin,lower-roman,upper-roman,"
+				oCs["list-style-type"] := aT[nI]
+			EndIf
+		Next nI
+	Case cProp == "color-scheme"
+		oCs["color-scheme"] := cL
+	Case cProp == "white-space"
+		oCs["white-space"] := cL
+	Case cProp == "overflow" .Or. cProp == "overflow-x" .Or. cProp == "overflow-y"
+		oCs["overflow"] := Lower(::oU:Tok(cV)[1])
+	Case cProp == "text-align"
+		If cL == "start" .Or. cL == "match-parent"
+			cL := "left"
+		ElseIf cL == "end"
+			cL := "right"
+		ElseIf cL == "-webkit-center" .Or. cL == "-moz-center"
+			cL := "center"
+			cWk := "c"
+		ElseIf cL == "-webkit-left"
+			cL := "left"
+		ElseIf cL == "-webkit-right"
+			cL := "right"
+			cWk := "r"
+		EndIf
+		oCs["text-align"] := cL
+		oCs["wk-al"] := cWk
+	Case cProp == "vertical-align"
+		xV := ::oU:Dim(cL, aCx)
+		If ValType(xV) == "N"
+			oCs["vertical-align"] := xV
+		ElseIf ValType(xV) == "C"
+			oCs["vertical-align"] := 0
+		Else
+			oCs["vertical-align"] := cL
+		EndIf
+	Case cProp == "text-decoration" .Or. cProp == "text-decoration-line"
+		If "none" $ cL
+			oCs["text-decoration"] := "none"
+		Else
+			oCs["text-decoration"] := cL
+		EndIf
+	Case cProp == "color"
+		xV := ::oU:Col(cV)
+		If ValType(xV) == "N"
+			If xV == -2
+				If ValType(oPar) == "J"
+					xV := oPar["color"]
+				Else
+					xV := 0
+				EndIf
+			EndIf
+			oCs["color"] := xV
+		EndIf
+	Case cProp == "background-color"
+		xV := ::oU:Col(cV)
+		If ValType(xV) == "N"
+			oCs["background-color"] := xV
+		EndIf
+	Case cProp == "background"
+		oCs["background-color"] := -1
+		oCs["bg-grad"] := ""
+		aT := ::oU:Tok(cV)
+		For nI := 1 To Len(aT)
+			cTok := Lower(aT[nI])
+			If Left(cTok, 6) == "linear" .Or. Left(cTok, 6) == "radial" .Or. Left(cTok, 7) == "conic-g" .Or. Left(cTok, 9) == "repeating"
+				If Left(cTok, 16) == "linear-gradient("
+					oCs["bg-grad"] := cTok
+				EndIf
+				xV := JcHtmCGrad(cTok)
+			Else
+				xV := ::oU:Col(cTok)
+			EndIf
+			If ValType(xV) == "N"
+				oCs["background-color"] := xV
+			EndIf
+		Next nI
+	Case cProp == "background-image"
+		oCs["bg-grad"] := ""
+		If Left(cL, 16) == "linear-gradient("
+			oCs["bg-grad"] := cL
+		EndIf
+	Case cProp == "box-shadow"
+		oCs["box-shadow"] := cL
+	Case cProp == "border-radius"
+		nP := At("/", cL)
+		If nP > 0
+			cL := JcHtmTr(Left(cL, nP - 1))
+		EndIf
+		aT := JcHtmCQd(::oU:Tok(cL))
+		If Len(aT) >= 4
+			oCs["radius-tl"] := ::oU:Dim(aT[1], aCx)
+			oCs["radius-tr"] := ::oU:Dim(aT[2], aCx)
+			oCs["radius-br"] := ::oU:Dim(aT[3], aCx)
+			oCs["radius-bl"] := ::oU:Dim(aT[4], aCx)
+			For nI := 1 To 4
+				cTok := {"radius-tl", "radius-tr", "radius-br", "radius-bl"}[nI]
+				If ValType(oCs[cTok]) == "U"
+					oCs[cTok] := 0
+				EndIf
+			Next nI
+		EndIf
+	Case cProp == "border-top-left-radius" .Or. cProp == "border-top-right-radius" .Or. cProp == "border-bottom-right-radius" .Or. cProp == "border-bottom-left-radius"
+		aT := ::oU:Tok(cL)
+		If Len(aT) >= 1
+			xV := ::oU:Dim(aT[1], aCx)
+			If .Not. (ValType(xV) == "U")
+				If cProp == "border-top-left-radius"
+					oCs["radius-tl"] := xV
+				ElseIf cProp == "border-top-right-radius"
+					oCs["radius-tr"] := xV
+				ElseIf cProp == "border-bottom-right-radius"
+					oCs["radius-br"] := xV
+				Else
+					oCs["radius-bl"] := xV
+				EndIf
+			EndIf
+		EndIf
+	Case cProp == "width" .Or. cProp == "height" .Or. cProp == "min-width" .Or. cProp == "min-height" .Or. cProp == "max-width" .Or. cProp == "max-height" .Or. cProp == "top" .Or. cProp == "right" .Or. cProp == "bottom" .Or. cProp == "left"
+		xV := ::oU:Dim(cL, aCx)
+		If .Not. (ValType(xV) == "U")
+			oCs[cProp] := xV
+		Else
+			oCs[cProp] := cL
+		EndIf
+	Case cProp == "margin" .Or. cProp == "padding"
+		::Sides(oCs, cProp, cV, "")
+	Case cProp == "inset"
+		aT := JcHtmCQd(::oU:Tok(cV))
+		For nI := 1 To 4
+			::SetProp(oCs, aLd[nI], aT[nI], Nil)
+		Next nI
+	Case Left(cProp, 7) == "margin-" .Or. Left(cProp, 8) == "padding-"
+		xV := ::oU:Dim(cL, aCx)
+		If .Not. (ValType(xV) == "U")
+			oCs[cProp] := xV
+		ElseIf cL == "auto"
+			oCs[cProp] := "auto"
+		EndIf
+	Case cProp == "border-spacing"
+		aT := ::oU:Tok(cV)
+		If Len(aT) >= 1
+			xV := ::oU:Dim(aT[1], aCx)
+			If ValType(xV) == "N"
+				oCs["border-spacing"] := xV
+				oCs["border-spacing-v"] := xV
+			EndIf
+		EndIf
+		If Len(aT) >= 2
+			xV := ::oU:Dim(aT[2], aCx)
+			If ValType(xV) == "N"
+				oCs["border-spacing-v"] := xV
+			EndIf
+		EndIf
+	Case cProp == "border-width"
+		::Sides(oCs, "border", cV, "-width")
+	Case cProp == "border-style"
+		::Sides(oCs, "border", cV, "-style")
+	Case cProp == "border-color"
+		::Sides(oCs, "border", cV, "-color")
+	Case cProp == "border"
+		::SetBorder(oCs, aLd, cV)
+	Case cProp == "border-top" .Or. cProp == "border-right" .Or. cProp == "border-bottom" .Or. cProp == "border-left"
+		::SetBorder(oCs, {SubStr(cProp, 8)}, cV)
+	Case Left(cProp, 7) == "border-" .And. Right(cProp, 6) == "-width" .And. Len(cProp) > 13
+		If cL == "thin"
+			xV := 0.75
+		ElseIf cL == "medium"
+			xV := 2.25
+		ElseIf cL == "thick"
+			xV := 3.75
+		Else
+			xV := ::oU:Dim(cL, aCx)
+		EndIf
+		If ValType(xV) == "N"
+			oCs[cProp] := xV
+		EndIf
+	Case Left(cProp, 7) == "border-" .And. Right(cProp, 6) == "-style" .And. Len(cProp) > 13
+		oCs[cProp] := cL
+	Case Left(cProp, 7) == "border-" .And. Right(cProp, 6) == "-color" .And. Len(cProp) > 13
+		xV := ::oU:Col(cV)
+		If ValType(xV) == "N"
+			oCs[cProp] := xV
+		EndIf
+	Case cProp == "font-size"
+		xV := JcHtmCFs(cL, oPar, aCx)
+		If ValType(xV) == "N"
+			oCs["font-size"] := xV
+			If cL == "medium" .Or. cL == "initial"
+				oCs["fs-abs"] := .F.
+			ElseIf .Not. (Right(cL, 1) == "%" .Or. (Right(cL, 2) == "em" .And. .Not. (Right(cL, 3) == "rem")) .Or. cL == "smaller" .Or. cL == "larger")
+				oCs["fs-abs"] := .T.
+			EndIf
+		EndIf
+	Case cProp == "font-weight"
+		If cL == "bold"
+			oCs["font-weight"] := 700
+		ElseIf cL == "bolder"
+			oCs["font-weight"] := 700
+		ElseIf cL == "lighter" .Or. cL == "normal"
+			oCs["font-weight"] := 400
+		ElseIf Val(cL) >= 1 .And. Val(cL) <= 1000
+			oCs["font-weight"] := Val(cL)
+		EndIf
+	Case cProp == "font-style"
+		If cL == "italic" .Or. cL == "oblique"
+			oCs["font-style"] := "italic"
+		Else
+			oCs["font-style"] := "normal"
+		EndIf
+	Case cProp == "font-family"
+		xV := JcHtmCFm(cV, ::oFam, Self)
+		If ValType(xV) == "N"
+			oCs["font-family"] := xV
+			oCs["mono-def"]    := (Lower(JcHtmTr(cV)) == "monospace")
+		EndIf
+	Case cProp == "font"
+		aT := ::oU:Tok(cV)
+		oCs["font-style"]  := "normal"
+		oCs["font-weight"] := 400
+		oCs["lh-mode"]     := "n"
+		nI := 1
+		While nI <= Len(aT)
+			cTok := Lower(aT[nI])
+			If cTok == "normal" .Or. cTok == "small-caps"
+				nI++
+			ElseIf cTok == "italic" .Or. cTok == "oblique"
+				oCs["font-style"] := "italic"
+				nI++
+			ElseIf cTok == "bold" .Or. cTok == "bolder"
+				oCs["font-weight"] := 700
+				nI++
+			ElseIf cTok == "lighter"
+				oCs["font-weight"] := 400
+				nI++
+			ElseIf JcHtmCNu(cTok)
+				oCs["font-weight"] := Val(cTok)
+				nI++
+			Else
+				nP := At("/", cTok)
+				If nP > 0
+					::SetProp(oCs, "font-size", Left(cTok, nP - 1), oPar)
+					::SetProp(oCs, "line-height", SubStr(cTok, nP + 1), oPar)
+				Else
+					::SetProp(oCs, "font-size", cTok, oPar)
+				EndIf
+				cTok := ""
+				For nP := nI + 1 To Len(aT)
+					cTok += aT[nP] + " "
+				Next nP
+				If Len(cTok) > 0
+					::SetProp(oCs, "font-family", JcHtmTr(cTok), oPar)
+				EndIf
+				Exit
+			EndIf
+		EndDo
+	Case cProp == "line-height"
+		If cL == "normal"
+			oCs["lh-mode"] := "n"
+		ElseIf JcHtmCNu(cL)
+			oCs["lh-mode"]    := "m"
+			oCs["line-height"] := Val(cL)
+		Else
+			xV := ::oU:Dim(cL, aCx)
+			If ValType(xV) == "N"
+				oCs["lh-mode"]    := "a"
+				oCs["line-height"] := xV
+			ElseIf ValType(xV) == "C"
+				nP := ::oU:Pp(xV)[2]
+				oCs["lh-mode"]    := "a"
+				oCs["line-height"] := (oCs["font-size"] * nP) / 100
+			EndIf
+		EndIf
+	Case cProp == "letter-spacing" .Or. cProp == "word-spacing" .Or. cProp == "text-indent"
+		If cL == "normal"
+			oCs[cProp] := 0
+		Else
+			xV := ::oU:Dim(cL, aCx)
+			If .Not. (ValType(xV) == "U")
+				oCs[cProp] := xV
+			EndIf
+		EndIf
+	Case cProp == "opacity"
+		oCs["opacity"] := Val(cL)
+	Case cProp == "z-index"
+		oCs["z-index"] := Val(cL)
+	Case cProp == "page-break-before" .Or. cProp == "break-before"
+		oCs["break-before"] := JcHtmCBk(cL)
+	Case cProp == "page-break-after" .Or. cProp == "break-after"
+		oCs["break-after"] := JcHtmCBk(cL)
+	Case cProp == "page-break-inside" .Or. cProp == "break-inside"
+		oCs["break-inside"] := JcHtmCBk(cL)
+	Case cProp == "flex" .Or. cProp == "flex-flow" .Or. cProp == "gap" .Or. cProp == "grid-gap" .Or. cProp == "place-items" .Or. cProp == "place-content" .Or. cProp == "place-self" .Or. cProp == "grid-column" .Or. cProp == "grid-row" .Or. cProp == "grid-area" .Or. cProp == "flex-basis" .Or. cProp == "flex-grow" .Or. cProp == "flex-shrink" .Or. cProp == "order" .Or. cProp == "row-gap" .Or. cProp == "column-gap" .Or. cProp == "grid-row-gap" .Or. cProp == "grid-column-gap"
+		::SetFlex(oCs, cProp, cL, aCx)
+	Case "," + cProp + "," $ ",flex-direction,flex-wrap,justify-content,justify-items,justify-self,align-items,align-content,align-self,grid-template-columns,grid-template-rows,grid-template-areas,grid-auto-flow,grid-auto-rows,grid-auto-columns,grid-column-start,grid-column-end,grid-row-start,grid-row-end,transform,transform-origin,writing-mode,aspect-ratio,column-count,"
+		oCs[cProp] := cL
+	Case cProp == "content"
+		oCs["content"] := cV
+	EndCase
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} SetFlex
+Atalhos e propriedades de flexbox/grid: flex, flex-flow, gap, place-*, grid-column/row/area, flex-grow/shrink/basis, order.
+/*/
+Method SetFlex( oCs, cProp, cL, aCx ) Class Cascade
+
+	Local aT    := ::oU:Tok(cL)
+	Local aNum  := {}
+	Local xBas  := Nil
+	Local xV    := Nil
+	Local nI    := 0
+	Local cTok  := ""
+	Local nP    := 0
+	Local aPr   := {}
+
+	Do Case
+	Case cProp == "flex"
+		If cL == "none"
+			oCs["flex-grow"]   := 0
+			oCs["flex-shrink"] := 0
+			oCs["flex-basis"]  := "auto"
+		ElseIf cL == "auto"
+			oCs["flex-grow"]   := 1
+			oCs["flex-shrink"] := 1
+			oCs["flex-basis"]  := "auto"
+		ElseIf cL == "initial"
+			oCs["flex-grow"]   := 0
+			oCs["flex-shrink"] := 1
+			oCs["flex-basis"]  := "auto"
+		Else
+			For nI := 1 To Len(aT)
+				cTok := aT[nI]
+				If JcHtmCNu(cTok) .And. Len(aNum) < 2
+					AAdd(aNum, Val(cTok))
+				ElseIf cTok == "auto" .Or. cTok == "content"
+					xBas := cTok
+				Else
+					xV := ::oU:Dim(cTok, aCx)
+					If .Not. (ValType(xV) == "U")
+						xBas := xV
+					EndIf
+				EndIf
+			Next nI
+			oCs["flex-grow"]   := 1
+			oCs["flex-shrink"] := 1
+			If Len(aNum) >= 1
+				oCs["flex-grow"] := aNum[1]
+			EndIf
+			If Len(aNum) >= 2
+				oCs["flex-shrink"] := aNum[2]
+			EndIf
+			If ValType(xBas) == "U"
+				If Len(aNum) >= 1
+					xBas := 0
+				Else
+					xBas := "auto"
+				EndIf
+			EndIf
+			oCs["flex-basis"] := xBas
+		EndIf
+	Case cProp == "flex-flow"
+		For nI := 1 To Len(aT)
+			If "wrap" $ aT[nI]
+				oCs["flex-wrap"] := aT[nI]
+			Else
+				oCs["flex-direction"] := aT[nI]
+			EndIf
+		Next nI
+	Case cProp == "flex-grow"
+		oCs["flex-grow"] := Max(Val(cL), 0)
+	Case cProp == "flex-shrink"
+		oCs["flex-shrink"] := Max(Val(cL), 0)
+	Case cProp == "order"
+		oCs["order"] := Val(cL)
+	Case cProp == "flex-basis"
+		If cL == "auto" .Or. cL == "content"
+			oCs["flex-basis"] := cL
+		Else
+			xV := ::oU:Dim(cL, aCx)
+			If .Not. (ValType(xV) == "U")
+				oCs["flex-basis"] := xV
+			EndIf
+		EndIf
+	Case cProp == "gap" .Or. cProp == "grid-gap"
+		If Len(aT) >= 1
+			xV := ::oU:Dim(aT[1], aCx)
+			If ValType(xV) == "N"
+				oCs["row-gap"]    := xV
+				oCs["column-gap"] := xV
+			EndIf
+		EndIf
+		If Len(aT) >= 2
+			xV := ::oU:Dim(aT[2], aCx)
+			If ValType(xV) == "N"
+				oCs["column-gap"] := xV
+			EndIf
+		EndIf
+	Case cProp == "row-gap" .Or. cProp == "grid-row-gap" .Or. cProp == "column-gap" .Or. cProp == "grid-column-gap"
+		xV := ::oU:Dim(cL, aCx)
+		If ValType(xV) == "N"
+			If "row" $ cProp
+				oCs["row-gap"] := xV
+			Else
+				oCs["column-gap"] := xV
+			EndIf
+		EndIf
+	Case cProp == "place-items"
+		If Len(aT) >= 1
+			oCs["align-items"]   := aT[1]
+			oCs["justify-items"] := aT[Len(aT)]
+		EndIf
+	Case cProp == "place-content"
+		If Len(aT) >= 1
+			oCs["align-content"]   := aT[1]
+			oCs["justify-content"] := aT[Len(aT)]
+		EndIf
+	Case cProp == "place-self"
+		If Len(aT) >= 1
+			oCs["align-self"]   := aT[1]
+			oCs["justify-self"] := aT[Len(aT)]
+		EndIf
+	Case cProp == "grid-column" .Or. cProp == "grid-row"
+		nP := At("/", cL)
+		If nP > 0
+			oCs[cProp + "-start"] := JcHtmTr(Left(cL, nP - 1))
+			oCs[cProp + "-end"]   := JcHtmTr(SubStr(cL, nP + 1))
+		Else
+			oCs[cProp + "-start"] := cL
+			oCs[cProp + "-end"]   := "auto"
+		EndIf
+	Case cProp == "grid-area"
+		aPr := {}
+		cTok := cL
+		nP := At("/", cTok)
+		While nP > 0
+			AAdd(aPr, JcHtmTr(Left(cTok, nP - 1)))
+			cTok := SubStr(cTok, nP + 1)
+			nP := At("/", cTok)
+		EndDo
+		AAdd(aPr, JcHtmTr(cTok))
+		If Len(aPr) == 1
+			oCs["grid-area"] := aPr[1]
+		Else
+			oCs["grid-row-start"] := aPr[1]
+			If Len(aPr) >= 2
+				oCs["grid-column-start"] := aPr[2]
+			EndIf
+			If Len(aPr) >= 3
+				oCs["grid-row-end"] := aPr[3]
+			EndIf
+			If Len(aPr) >= 4
+				oCs["grid-column-end"] := aPr[4]
+			EndIf
+		EndIf
+	EndCase
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmTr
+Remove espacos, tabs, CR e LF das duas pontas (o AllTrim do ADVPL so remove espacos).
+/*/
+Static Function JcHtmTr(cS)
+
+	Local nI := 1
+	Local nF := Len(cS)
+	Local cC := ""
+
+	While nI <= nF
+		cC := SubStr(cS, nI, 1)
+		If cC == " " .Or. cC == Chr(9) .Or. cC == Chr(10) .Or. cC == Chr(13)
+			nI++
+		Else
+			Exit
+		EndIf
+	EndDo
+	While nF >= nI
+		cC := SubStr(cS, nF, 1)
+		If cC == " " .Or. cC == Chr(9) .Or. cC == Chr(10) .Or. cC == Chr(13)
+			nF--
+		Else
+			Exit
+		EndIf
+	EndDo
+
+Return SubStr(cS, nI, (nF - nI) + 1)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmGt
+Le uma propriedade de um JsonObject sem cria-la (ler chave inexistente cria a propriedade nula).
+/*/
+Static Function JcHtmGt(oJ, cK)
+
+	If oJ:hasProperty(cK)
+		Return oJ[cK]
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmAt
+Valor de um atributo do elemento ("" se nao existir).
+/*/
+Static Function JcHtmAt(aNo, cNome)
+
+	Local cV := JcHtmGt(aNo[ND_ATT], cNome)
+
+	If .Not. (ValType(cV) == "C")
+		Return ""
+	EndIf
+
+Return JcHtmTr(cV)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPx
+Valor de atributo de tamanho (width="100", width="50%") para CSS.
+/*/
+Static Function JcHtmPx(cV)
+
+	If Right(cV, 1) == "%"
+		Return cV
+	EndIf
+	If JcHtmCNu(cV)
+		Return cV + "px"
+	EndIf
+
+Return cV
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmHc
+Cor de atributo HTML (bgcolor="FFFFFF" sem #) para CSS.
+/*/
+Static Function JcHtmHc(cV)
+
+	If (Len(cV) == 6 .Or. Len(cV) == 3) .And. JcHtmCHxv(cV)
+		Return "#" + cV
+	EndIf
+
+Return cV
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCHxv
+O texto e todo hexadecimal?
+/*/
+Static Function JcHtmCHxv(cV)
+
+	Local nI := 0
+
+	For nI := 1 To Len(cV)
+		If .Not. (Upper(SubStr(cV, nI, 1)) $ "0123456789ABCDEF")
+			Return .F.
+		EndIf
+	Next nI
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCNu
+O texto e um numero puro (sem unidade)?
+/*/
+Static Function JcHtmCNu(cV)
+
+	Local nI := 0
+
+	If Len(cV) == 0
+		Return .F.
+	EndIf
+	For nI := 1 To Len(cV)
+		If .Not. (SubStr(cV, nI, 1) $ "+-.0123456789")
+			Return .F.
+		EndIf
+	Next nI
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCQd
+De 1 a 4 valores para {topo, direita, baixo, esquerda}.
+/*/
+Static Function JcHtmCQd(aT)
+
+	Local nN := Len(aT)
+
+	Do Case
+	Case nN == 0
+		Return {"0", "0", "0", "0"}
+	Case nN == 1
+		Return {aT[1], aT[1], aT[1], aT[1]}
+	Case nN == 2
+		Return {aT[1], aT[2], aT[1], aT[2]}
+	Case nN == 3
+		Return {aT[1], aT[2], aT[3], aT[2]}
+	EndCase
+
+Return {aT[1], aT[2], aT[3], aT[4]}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCBk
+Valor de quebra de pagina: "always", "avoid" ou "auto".
+/*/
+Static Function JcHtmCBk(cL)
+
+	If cL == "always" .Or. cL == "page" .Or. cL == "left" .Or. cL == "right" .Or. cL == "recto" .Or. cL == "verso"
+		Return "always"
+	EndIf
+	If cL == "avoid" .Or. cL == "avoid-page"
+		Return "avoid"
+	EndIf
+
+Return "auto"
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCGrad
+Primeira cor encontrada dentro de um gradiente (aproximacao: o PDF nao tem gradiente).
+/*/
+Static Function JcHtmCGrad(cTok)
+
+	Local oU := Util():New()
+
+	Local nP  := At("(", cTok)
+	Local aPt := oU:Spl(SubStr(cTok, nP + 1, Len(cTok) - nP - 1), ",")
+	Local nI  := 0
+	Local aT  := {}
+	Local xC  := Nil
+
+	For nI := 1 To Len(aPt)
+		aT := oU:Tok(aPt[nI])
+		If Len(aT) > 0
+			xC := oU:Col(aT[1])
+			If ValType(xC) == "N"
+				Return xC
+			EndIf
+		EndIf
+	Next nI
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCFs
+Tamanho de fonte (pt): palavra-chave, comprimento ou porcentagem, relativo ao pai.
+/*/
+Static Function JcHtmCFs(cL, oPar, aCx)
+
+	Local oU := Util():New()
+
+	Local nPai := 12
+	Local xV   := Nil
+	Local aP   := Nil
+
+	If ValType(oPar) == "J"
+		nPai := oPar["font-size"]
+	EndIf
+	Do Case
+	Case cL == "xx-small"
+		Return 6.75
+	Case cL == "x-small"
+		Return 7.5
+	Case cL == "small"
+		Return 9.75
+	Case cL == "medium"
+		Return 12
+	Case cL == "large"
+		Return 13.5
+	Case cL == "x-large"
+		Return 18
+	Case cL == "xx-large"
+		Return 24
+	Case cL == "xxx-large"
+		Return 36
+	Case cL == "larger"
+		Return nPai * 1.2
+	Case cL == "smaller"
+		Return nPai / 1.2
+	EndCase
+	xV := oU:Dim(cL, {nPai, aCx[2], aCx[3], aCx[4]})
+	If ValType(xV) == "C"
+		aP := oU:Pp(xV)
+		If ValType(aP) == "A"
+			Return aP[1] + ((aP[2] * nPai) / 100)
+		EndIf
+		Return Nil
+	EndIf
+
+Return xV
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCFm
+Familia de fonte do PDF a partir de uma lista font-family: 0 Arial, 1 Times New Roman, 2 Courier New, ou o indice de uma
+familia de @font-face carregada (oFam: nome em minusculas -> indice). Nil se nenhuma conhecida.
+/*/
+Static Function JcHtmCFm(cFam, oFam, oCa)
+
+	Local oU := Util():New()
+
+	Local aN := oU:Spl(cFam, ",")
+	Local nI := 0
+	Local cN := ""
+	Local lSem := .F.
+	Local lAch := .F.
+
+	// Igual ao Chrome do servidor (Linux), medido no Chrome do servidor: so tem fonte o que esta instalado (Arial e Helvetica
+	// viram a Liberation Sans, Courier New e monospace a Liberation Mono, Times e serif a Liberation Serif, system-ui a
+	// DejaVu Sans). Segoe UI, Verdana, Tahoma, Roboto, Calibri, Consolas, Georgia... nao existem: o nome e pulado e vale o
+	// proximo da lista; se nenhum serve, a fonte padrao do navegador (Times).
+	For nI := 1 To Len(aN)
+		cN := Lower(JcHtmTr(StrTran(StrTran(aN[nI], '"', ""), "'", "")))
+		If Len(cN) == 0
+			Loop
+		EndIf
+		lAch := .T.
+		If oFam:HasProperty(cN)
+			If oFam[cN] >= 0
+				Return oFam[cN]
+			EndIf
+			// @font-face com src invalido (-1): passa ao proximo nome da lista
+			lSem := .T.
+		ElseIf "courier" $ cN .Or. "mono" $ cN
+			Return 2
+		ElseIf cN == "sans-serif" .Or. cN == "arial" .Or. cN == "helvetica" .Or. cN == "liberation sans" .Or. cN == "arimo"
+			Return 0
+		ElseIf cN == "system-ui" .Or. cN == "dejavu sans"
+			If ValType(oCa:oDeja) == "O"
+				If oCa:nDeja == -2
+					oCa:nDeja := oCa:oDeja:CarregaDeja(oCa)
+				EndIf
+				If oCa:nDeja >= 0
+					Return oCa:nDeja
+				EndIf
+			EndIf
+			// sem a DejaVu no servidor: a Helvetica, a mais proxima
+			Return 0
+		ElseIf cN == "serif" .Or. cN == "times" .Or. cN == "times new roman" .Or. cN == "liberation serif"
+			Return 1
+		EndIf
+	Next nI
+	If lSem .Or. lAch
+		// nenhum nome utilizavel: a fonte padrao do navegador (Times)
+		Return 1
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCFnt
+A propriedade e de fonte (tem de ser calculada antes das demais, pois em/% dependem dela)?
+/*/
+Static Function JcHtmCFnt(cPr)
+Return ("," + cPr + "," $ ",font,font-size,font-family,font-weight,font-style,")
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCInh
+A propriedade computada e herdada do pai?
+/*/
+Static Function JcHtmCInh(cK)
+
+	If Left(cK, 2) == "--"
+		Return .T.
+	EndIf
+
+Return ("," + cK + "," $ ",mono-def,fs-abs,color,font-family,font-size,font-weight,font-style,line-height,lh-mode,text-align,text-transform,text-decoration,white-space,letter-spacing,word-spacing,text-indent,visibility,border-collapse,border-spacing,border-spacing-v,list-style-type,direction,overflow-wrap,word-break,wk-al,")
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCOk
+O valor e valido para a propriedade de palavras-chave? Propriedade sem lista aqui vale sempre.
+/*/
+Static Function JcHtmCOk(cProp, cVal)
+
+	Local cLs := ""
+
+	Do Case
+	Case cProp == "display"
+		cLs := "none,block,inline,inline-block,list-item,table,inline-table,table-row,table-row-group,table-header-group,table-footer-group,table-column,table-column-group,table-cell,table-caption,flex,inline-flex,grid,inline-grid,contents,flow-root,ruby,ruby-text,run-in"
+	Case cProp == "position"
+		cLs := "static,relative,absolute,fixed,sticky"
+	Case cProp == "float"
+		cLs := "none,left,right,inline-start,inline-end"
+	Case cProp == "clear"
+		cLs := "none,left,right,both,inline-start,inline-end"
+	Case cProp == "visibility"
+		cLs := "visible,hidden,collapse"
+	Case cProp == "box-sizing"
+		cLs := "content-box,border-box"
+	Case cProp == "table-layout"
+		cLs := "auto,fixed"
+	Case cProp == "border-collapse"
+		cLs := "collapse,separate"
+	Case cProp == "direction"
+		cLs := "ltr,rtl"
+	Otherwise
+		Return .T.
+	EndCase
+
+Return ("," + cVal + "," $ "," + cLs + ",")
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCVl
+A declaracao pode entrar na disputa da cascata? So as de palavra-chave sao conferidas aqui.
+/*/
+Static Function JcHtmCVl(cProp, cVal)
+
+	Local cV := Lower(JcHtmTr(cVal))
+	Local nP := At(" ", cV)
+
+	If Left(cV, 4) == "var(" .Or. cV == "inherit" .Or. cV == "initial" .Or. cV == "unset" .Or. cV == "revert"
+		Return .T.
+	EndIf
+	If nP > 0
+		cV := Left(cV, nP - 1)
+	EndIf
+
+Return JcHtmCOk(cProp, cV)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCKey
+Chave de ordenacao da cascata: origem/importancia + especificidade (UA < autor < UA!important < autor!important).
+/*/
+Static Function JcHtmCKey(nOri, lImp, nSpec)
+
+	Local nB := nOri * 100000000
+
+	If lImp
+		nB += 200000000
+	EndIf
+
+Return nB + nSpec
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCVr
+Substitui var(--nome, reserva) pelo valor da propriedade personalizada.
+/*/
+Static Function JcHtmCVr(cV, oCs)
+
+	Local oU := Nil
+
+	Local nP  := 0
+	Local nQ  := 0
+	Local nC  := 0
+	Local nG  := 0
+	Local cIn := ""
+	Local cNm := ""
+	Local cFb := ""
+	Local cR  := ""
+
+	nP := At("var(", cV)
+	If nP == 0
+		Return cV
+	EndIf
+	oU := Util():New()
+	While nP > 0 .And. nG < 20
+		nG++
+		nQ := oU:Pr(cV, nP + 3)
+		If nQ == 0
+			Exit
+		EndIf
+		cIn := SubStr(cV, nP + 4, nQ - nP - 4)
+		nC  := At(",", cIn)
+		If nC > 0
+			cNm := JcHtmTr(Left(cIn, nC - 1))
+			cFb := JcHtmTr(SubStr(cIn, nC + 1))
+		Else
+			cNm := JcHtmTr(cIn)
+			cFb := ""
+		EndIf
+		cR := JcHtmGt(oCs, cNm)
+		If .Not. (ValType(cR) == "C")
+			cR := cFb
+		EndIf
+		cV := Left(cV, nP - 1) + cR + SubStr(cV, nQ + 1)
+		nP := At("var(", cV)
+	EndDo
+
+Return cV
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCIni
+Valores iniciais das propriedades herdadas (usado so na raiz).
+/*/
+Static Function JcHtmCIni(oCs)
+
+	oCs["color"]           := 0
+	oCs["font-family"]     := 1
+	oCs["font-size"]       := 12
+	oCs["mono-def"]        := .F.
+	oCs["fs-abs"]          := .F.
+	oCs["font-weight"]     := 400
+	oCs["font-style"]      := "normal"
+	oCs["line-height"]     := 1
+	oCs["lh-mode"]         := "n"
+	oCs["text-align"]      := "left"
+	oCs["text-transform"]  := "none"
+	oCs["text-decoration"] := "none"
+	oCs["white-space"]     := "normal"
+	oCs["letter-spacing"]  := 0
+	oCs["word-spacing"]    := 0
+	oCs["text-indent"]     := 0
+	oCs["visibility"]      := "visible"
+	oCs["border-collapse"] := "separate"
+	oCs["border-spacing"]  := 0
+	oCs["border-spacing-v"] := 0
+	oCs["list-style-type"] := "disc"
+	oCs["direction"]       := "ltr"
+	oCs["overflow-wrap"]   := "normal"
+	oCs["word-break"]      := "normal"
+	oCs["wk-al"]           := ""
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCDef
+Valores iniciais das propriedades NAO herdadas.
+/*/
+Static Function JcHtmCDef(oCs)
+
+	Local aLd := {"top", "right", "bottom", "left"}
+	Local nI  := 0
+
+	oCs["display"]          := "inline"
+	oCs["position"]         := "static"
+	oCs["filter"]           := "none"
+	oCs["float"]            := "none"
+	oCs["clear"]            := "none"
+	oCs["width"]            := "auto"
+	oCs["height"]           := "auto"
+	oCs["min-width"]        := 0
+	oCs["min-height"]       := 0
+	oCs["max-width"]        := "none"
+	oCs["max-height"]       := "none"
+	oCs["top"]              := "auto"
+	oCs["right"]            := "auto"
+	oCs["bottom"]           := "auto"
+	oCs["left"]             := "auto"
+	oCs["background-color"] := -1
+	oCs["vertical-align"]   := "baseline"
+	oCs["z-index"]          := 0
+	oCs["opacity"]          := 1
+	oCs["overflow"]         := "visible"
+	oCs["box-sizing"]       := "content-box"
+	oCs["table-layout"]     := "auto"
+	oCs["break-before"]     := "auto"
+	oCs["break-after"]      := "auto"
+	oCs["break-inside"]     := "auto"
+	oCs["content"]          := "normal"
+	oCs["writing-mode"]     := "horizontal-tb"
+	oCs["color-scheme"]     := ""
+	oCs["transform"]        := "none"
+	oCs["radius-tl"]        := 0
+	oCs["radius-tr"]        := 0
+	oCs["radius-br"]        := 0
+	oCs["radius-bl"]        := 0
+	oCs["box-shadow"]       := "none"
+	oCs["bg-grad"]          := ""
+	oCs["flex-direction"]   := "row"
+	oCs["flex-wrap"]        := "nowrap"
+	oCs["flex-grow"]        := 0
+	oCs["flex-shrink"]      := 1
+	oCs["flex-basis"]       := "auto"
+	oCs["justify-content"]  := "normal"
+	oCs["justify-items"]    := "normal"
+	oCs["justify-self"]     := "auto"
+	oCs["align-items"]      := "normal"
+	oCs["align-content"]    := "normal"
+	oCs["align-self"]       := "auto"
+	oCs["order"]            := 0
+	oCs["row-gap"]          := 0
+	oCs["column-gap"]       := 0
+	oCs["grid-template-columns"] := "none"
+	oCs["grid-template-rows"]    := "none"
+	oCs["grid-template-areas"]   := "none"
+	oCs["grid-auto-flow"]   := "row"
+	oCs["grid-auto-rows"]   := "auto"
+	oCs["grid-auto-columns"] := "auto"
+	oCs["grid-column-start"] := "auto"
+	oCs["grid-column-end"]   := "auto"
+	oCs["grid-row-start"]    := "auto"
+	oCs["grid-row-end"]      := "auto"
+	oCs["grid-area"]         := "auto"
+	For nI := 1 To 4
+		oCs["margin-" + aLd[nI]]         := 0
+		oCs["padding-" + aLd[nI]]        := 0
+		oCs["border-" + aLd[nI] + "-width"] := 2.25
+		oCs["border-" + aLd[nI] + "-style"] := "none"
+		oCs["border-" + aLd[nI] + "-color"] := -2
+	Next nI
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmMSel
+O seletor (lista de compostos) casa com o elemento no fim da cadeia?
+/*/
+Static Function JcHtmMSel(aCmp, aChain)
+
+	If Len(aChain) == 0
+		Return .F.
+	EndIf
+
+Return JcHtmMFr(aCmp, Len(aCmp), aChain, Len(aChain))
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmMFr
+Casa o composto nP com a posicao nPos da cadeia e, recursivamente, os compostos anteriores segundo o combinador.
+/*/
+Static Function JcHtmMFr(aCmp, nP, aChain, nPos)
+
+	Local cComb := ""
+	Local nK    := 0
+	Local nJ    := 0
+	Local aSib  := {}
+	Local aTmp  := {}
+	Local nIdx  := 0
+	Local nK2   := 0
+
+	If .Not. JcHtmMCp(aCmp[nP], aChain[nPos])
+		Return .F.
+	EndIf
+	If nP == 1
+		Return .T.
+	EndIf
+	cComb := aCmp[nP][CP_COMB]
+
+	If cComb == " "
+		For nK := nPos - 1 To 1 Step -1
+			If JcHtmMFr(aCmp, nP - 1, aChain, nK)
+				Return .T.
+			EndIf
+		Next nK
+		Return .F.
+	ElseIf cComb == ">"
+		If nPos > 1
+			Return JcHtmMFr(aCmp, nP - 1, aChain, nPos - 1)
+		EndIf
+		Return .F.
+	ElseIf cComb == "+" .Or. cComb == "~"
+		aSib := aChain[nPos][2]
+		nIdx := aChain[nPos][3]
+		For nJ := nIdx - 1 To 1 Step -1
+			If .Not. (aSib[nJ][ND_TAG] == "")
+				aTmp := Array(Len(aChain))
+				For nK2 := 1 To Len(aChain)
+					aTmp[nK2] := aChain[nK2]
+				Next nK2
+				aTmp[nPos] := {aSib[nJ], aSib, nJ}
+				If JcHtmMFr(aCmp, nP - 1, aTmp, nPos)
+					Return .T.
+				EndIf
+				If cComb == "+"
+					Return .F.
+				EndIf
+			EndIf
+		Next nJ
+	EndIf
+
+Return .F.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmMPo
+Posicao do elemento entre os irmaos: {posicao, total, posicao do tipo, total do tipo} (so elementos).
+/*/
+Static Function JcHtmMPo(aEnt)
+
+	Local aSib := aEnt[2]
+	Local nIdx := aEnt[3]
+	Local cTag := aEnt[1][ND_TAG]
+	Local nPos := 0
+	Local nTot := 0
+	Local nPt  := 0
+	Local nTt  := 0
+	Local nI   := 0
+
+	If ValType(aEnt[1][ND_DEC]) == "A" .And. Len(aEnt[1][ND_DEC]) == 4
+		Return aEnt[1][ND_DEC]
+	EndIf
+	For nI := 1 To Len(aSib)
+		If .Not. (aSib[nI][ND_TAG] == "")
+			nTot++
+			If aSib[nI][ND_TAG] == cTag
+				nTt++
+			EndIf
+			If nI == nIdx
+				nPos := nTot
+				nPt  := nTt
+			EndIf
+		EndIf
+	Next nI
+
+aEnt[1][ND_DEC] := {nPos, nTot, nPt, nTt}
+
+Return aEnt[1][ND_DEC]
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmMNt
+O argumento de :nth-child (odd, even, 3, 2n+1, -n+3) casa com a posicao nPos (comeca em 1)?
+/*/
+Static Function JcHtmMNt(cArg, nPos)
+
+	Local cA  := Lower(StrTran(JcHtmTr(cArg), " ", ""))
+	Local nA  := 0
+	Local nB  := 0
+	Local nN  := At("n", cA)
+	Local cP  := ""
+	Local nK  := 0
+
+	If cA == "odd"
+		nA := 2
+		nB := 1
+	ElseIf cA == "even"
+		nA := 2
+		nB := 0
+	ElseIf nN > 0
+		cP := Left(cA, nN - 1)
+		If cP == "" .Or. cP == "+"
+			nA := 1
+		ElseIf cP == "-"
+			nA := -1
+		Else
+			nA := Val(cP)
+		EndIf
+		nB := Val(SubStr(cA, nN + 1))
+	Else
+		nA := 0
+		nB := Val(cA)
+	EndIf
+	If nA == 0
+		Return nPos == nB
+	EndIf
+	nK := (nPos - nB) / nA
+
+Return (nK >= 0 .And. nK == Int(nK))
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmMSm
+Algum dos seletores simples da lista (usada em :not, :is, :where) casa com o elemento?
+/*/
+Static Function JcHtmMSm(cArg, aEnt)
+
+	Local oU := Util():New()
+
+	Local aLs := oU:Spl(cArg, ",")
+	Local nI  := 0
+	Local aSl := Nil
+
+	For nI := 1 To Len(aLs)
+		aSl := oU:Sl1(aLs[nI])
+		If ValType(aSl) == "A"
+			If Len(aSl[1]) == 1
+				If JcHtmMCp(aSl[1][1], aEnt)
+					Return .T.
+				EndIf
+			EndIf
+		EndIf
+	Next nI
+
+Return .F.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmMCp
+O composto (tag, id, classes, atributos, pseudo-classes) casa com o elemento da entrada da cadeia?
+/*/
+Static Function JcHtmMCp(aCp, aEnt)
+
+	Local aNo  := aEnt[1]
+	Local nI   := 0
+	Local cV   := ""
+	Local aA   := {}
+	Local aPo  := {}
+	Local cNm  := ""
+	Local cAr  := ""
+	Local cOp  := ""
+	Local lOk  := .F.
+	Local lPe  := .F.
+
+	If aNo[ND_TAG] == ""
+		Return .F.
+	EndIf
+	If Len(aEnt) >= 4
+		lPe := .F.
+		For nI := 1 To Len(aCp[CP_PSE])
+			cNm := aCp[CP_PSE][nI][1]
+			If cNm == aEnt[4] .Or. ("::" + cNm) == aEnt[4]
+				lPe := .T.
+			EndIf
+		Next nI
+		If .Not. lPe
+			Return .F.
+		EndIf
+	EndIf
+	If Len(aCp[CP_TAG]) > 0 .And. .Not. (aCp[CP_TAG] == "*") .And. .Not. (aCp[CP_TAG] == aNo[ND_TAG])
+		Return .F.
+	EndIf
+	If Len(aCp[CP_ID]) > 0
+		cV := JcHtmGt(aNo[ND_ATT], "id")
+		If .Not. (ValType(cV) == "C") .Or. .Not. (cV == aCp[CP_ID])
+			Return .F.
+		EndIf
+	EndIf
+	If Len(aCp[CP_CLS]) > 0
+		cV := JcHtmGt(aNo[ND_ATT], "class")
+		If .Not. (ValType(cV) == "C")
+			Return .F.
+		EndIf
+		cV  := " " + StrTran(StrTran(StrTran(cV, Chr(9), " "), Chr(10), " "), Chr(13), " ") + " "
+		For nI := 1 To Len(aCp[CP_CLS])
+			If .Not. (" " + aCp[CP_CLS][nI] + " " $ cV)
+				Return .F.
+			EndIf
+		Next nI
+	EndIf
+	For nI := 1 To Len(aCp[CP_ATT])
+		aA := aCp[CP_ATT][nI]
+		cV := JcHtmGt(aNo[ND_ATT], aA[1])
+		cOp := aA[2]
+		If .Not. (ValType(cV) == "C")
+			Return .F.
+		EndIf
+		If cOp == "="
+			lOk := (cV == aA[3])
+		ElseIf cOp == "~="
+			lOk := (" " + aA[3] + " " $ " " + cV + " ")
+		ElseIf cOp == "^="
+			lOk := (Len(aA[3]) > 0 .And. Left(cV, Len(aA[3])) == aA[3])
+		ElseIf cOp == "$="
+			lOk := (Len(aA[3]) > 0 .And. Right(cV, Len(aA[3])) == aA[3])
+		ElseIf cOp == "*="
+			lOk := (Len(aA[3]) > 0 .And. aA[3] $ cV)
+		ElseIf cOp == "|="
+			lOk := (cV == aA[3] .Or. Left(cV, Len(aA[3]) + 1) == aA[3] + "-")
+		Else
+			lOk := .T.
+		EndIf
+		If .Not. lOk
+			Return .F.
+		EndIf
+	Next nI
+	For nI := 1 To Len(aCp[CP_PSE])
+		cNm := aCp[CP_PSE][nI][1]
+		cAr := aCp[CP_PSE][nI][2]
+		If cNm == "before" .Or. cNm == "after"
+			cNm := "::" + cNm
+		EndIf
+		If Left(cNm, 2) == "::"
+			If Len(aEnt) < 4
+				Return .F.
+			EndIf
+			If .Not. (aEnt[4] == cNm)
+				Return .F.
+			EndIf
+			Loop
+		EndIf
+		aPo := {}
+		Do Case
+		Case cNm == "first-child"
+			aPo := JcHtmMPo(aEnt)
+			If .Not. (aPo[1] == 1)
+				Return .F.
+			EndIf
+		Case cNm == "last-child"
+			aPo := JcHtmMPo(aEnt)
+			If .Not. (aPo[1] == aPo[2])
+				Return .F.
+			EndIf
+		Case cNm == "only-child"
+			aPo := JcHtmMPo(aEnt)
+			If .Not. (aPo[2] == 1)
+				Return .F.
+			EndIf
+		Case cNm == "nth-child"
+			aPo := JcHtmMPo(aEnt)
+			If .Not. JcHtmMNt(cAr, aPo[1])
+				Return .F.
+			EndIf
+		Case cNm == "nth-last-child"
+			aPo := JcHtmMPo(aEnt)
+			If .Not. JcHtmMNt(cAr, aPo[2] - aPo[1] + 1)
+				Return .F.
+			EndIf
+		Case cNm == "first-of-type"
+			aPo := JcHtmMPo(aEnt)
+			If .Not. (aPo[3] == 1)
+				Return .F.
+			EndIf
+		Case cNm == "last-of-type"
+			aPo := JcHtmMPo(aEnt)
+			If .Not. (aPo[3] == aPo[4])
+				Return .F.
+			EndIf
+		Case cNm == "nth-of-type"
+			aPo := JcHtmMPo(aEnt)
+			If .Not. JcHtmMNt(cAr, aPo[3])
+				Return .F.
+			EndIf
+		Case cNm == "not"
+			If JcHtmMSm(cAr, aEnt)
+				Return .F.
+			EndIf
+		Case cNm == "is" .Or. cNm == "where" .Or. cNm == "matches" .Or. cNm == "-webkit-any"
+			If .Not. JcHtmMSm(cAr, aEnt)
+				Return .F.
+			EndIf
+		Case cNm == "root"
+			If .Not. (aNo[ND_TAG] == "html")
+				Return .F.
+			EndIf
+		Case cNm == "empty"
+			If Len(aNo[ND_KID]) > 0
+				Return .F.
+			EndIf
+		Case cNm == "link"
+			If .Not. (aNo[ND_TAG] == "a") .Or. .Not. aNo[ND_ATT]:hasProperty("href")
+				Return .F.
+			EndIf
+		Case cNm == "checked"
+			If .Not. aNo[ND_ATT]:hasProperty("checked")
+				Return .F.
+			EndIf
+		Case cNm == "disabled"
+			If .Not. aNo[ND_ATT]:hasProperty("disabled")
+				Return .F.
+			EndIf
+		OtherWise
+			Return .F.
+		EndCase
+	Next nI
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCDt
+details fechado (sem o atributo open): o navegador desenha so o primeiro summary; tira os demais filhos.
+/*/
+Static Function JcHtmCDt(aNo)
+
+	Local aKid := aNo[ND_KID]
+	Local aFica := {}
+	Local nI   := 0
+
+	If aNo[ND_ATT]:hasProperty("open")
+		Return Nil
+	EndIf
+	For nI := 1 To Len(aKid)
+		If aKid[nI][ND_TAG] == "summary" .And. Len(aFica) == 0
+			AAdd(aFica, aKid[nI])
+		EndIf
+	Next nI
+	aNo[ND_KID] := aFica
+
+Return Nil

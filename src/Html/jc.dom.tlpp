@@ -1,0 +1,1182 @@
+/*
+	Html2PDF (ADVPL/TLPP) - conversor de HTML e CSS para PDF 100% em ADVPL/TLPP, sem navegador.
+	Copyright (c) 2026 Julio | juliocbarros339@gmail.com
+	Licenca: MIT com Commons Clause (veja o arquivo LICENSE): uso livre, proibido vender.
+*/
+#include "tlpp-core.th"
+#include "TOTVS.CH"
+#include "jc.h2p.ch"
+
+namespace jc.h2p
+
+/*
+	PARSER HTML -> DOM (jc.h2p).
+	Entrada: HTML em CP-1252 (o chamador converte do UTF-8). Saida: arvore de nos (arrays, ver jc.h2p.ch).
+	Trata: comentarios, doctype, atributos com ou sem aspas, tags void/autofechadas, <style> e <script> (texto cru),
+	entidades nomeadas e numericas (para CP-1252), e fechamento implicito de p, li, td, th, tr, thead, tbody, tfoot.
+*/
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Dom
+Parser de HTML. Parse(cHtml) devolve a raiz; aStyles guarda o texto de cada <style>.
+@author Julio | juliocbarros339@gmail.com
+@since 25/11/2026
+/*/
+Class Dom
+
+	Public Data aRoot   As Array
+	Public Data aStyles As Array
+	Public Data nNos    As Numeric
+	Public Data cQr     As Character
+	Public Data aBar    As Array
+
+	Public Method New() Constructor
+	Public Method Parse( cHtml ) As Array
+
+EndClass
+
+Method New() Class Dom
+
+	::aRoot   := {}
+	::aStyles := {}
+	::nNos    := 0
+	::cQr     := ""
+	::aBar    := {}
+
+Return Self
+
+Method Parse( cHtml ) Class Dom
+
+	Local nPos  := 1
+	Local nLen  := Len(cHtml)
+	Local cLow  := Lower(cHtml)
+	Local aStk  := {}
+	Local nLt   := 0
+	Local nEnd  := 0
+	Local nFim  := 0
+	Local cTxt  := ""
+	Local cTag  := ""
+	Local cC    := ""
+	Local aNo   := {}
+	Local lVoid := .F.
+	Local aOver := {}
+	Local cScr  := ""
+	Local cTop  := ""
+	Local aTr   := {}
+
+	::aRoot   := JcHtmNd("#root")
+	::aStyles := {}
+	::nNos    := 0
+	AAdd(aStk, ::aRoot)
+
+	While nPos <= nLen
+		nLt := At("<", cHtml, nPos)
+		cTxt := ""
+		If nLt == 0
+			cTxt := SubStr(cHtml, nPos)
+			nPos := nLen + 1
+		ElseIf nLt > nPos
+			cTxt := SubStr(cHtml, nPos, nLt - nPos)
+			nPos := nLt
+		EndIf
+		If Len(cTxt) > 0
+			If JcHtmTblCx(aStk[Len(aStk)][ND_TAG]) .And. Len(JcHtmTw(cTxt)) > 0
+				JcHtmFoster(aStk, StrTran(JcHtmEnt(cTxt), Chr(173), ""))
+			Else
+				// o navegador nao mostra o hifen opcional (soft hyphen) fora de uma quebra de linha
+				JcHtmAddTx(aStk[Len(aStk)], StrTran(JcHtmEnt(cTxt), Chr(173), ""))
+			EndIf
+			::nNos++
+		EndIf
+		If nPos > nLen
+			Exit
+		EndIf
+
+		cC := SubStr(cHtml, nPos + 1, 1)
+		If SubStr(cHtml, nPos, 4) == "<!--"
+			nEnd := At("-->", cHtml, nPos + 4)
+			If nEnd > 0
+				nPos := nEnd + 3
+			Else
+				nPos := nLen + 1
+			EndIf
+		ElseIf cC == "!" .Or. cC == "?"
+			nEnd := At(">", cHtml, nPos)
+			If nEnd > 0
+				nPos := nEnd + 1
+			Else
+				nPos := nLen + 1
+			EndIf
+		ElseIf cC == "/"
+			nEnd := At(">", cHtml, nPos)
+			If nEnd > 0
+				cTag := Lower(JcHtmTw(SubStr(cHtml, nPos + 2, nEnd - nPos - 2)))
+				If Len(aOver) > 0 .And. aOver[Len(aOver)] == cTag
+					ASize(aOver, Len(aOver) - 1)
+				Else
+					JcHtmClose(@aStk, cTag)
+				EndIf
+				nPos := nEnd + 1
+			Else
+				nPos := nLen + 1
+			EndIf
+		ElseIf JcHtmIsAl(cC)
+			nEnd := JcHtmTgEnd(cHtml, nPos)
+			If nEnd == 0
+				nEnd := nLen
+			EndIf
+			aNo := JcHtmStart(SubStr(cHtml, nPos + 1, nEnd - nPos - 1), @lVoid)
+			cTag := aNo[ND_TAG]
+			JcHtmImpl(@aStk, cTag)
+			If cTag == "table" .And. JcHtmTblCx(aStk[Len(aStk)][ND_TAG])
+				// tabela dentro de table/tbody/tr: o navegador fecha a tabela aberta e a nova vem depois dela
+				JcHtmClose(@aStk, "table")
+			EndIf
+			If cTag == "td" .Or. cTag == "th"
+				// celula direto em table/thead/tbody/tfoot: o navegador cria a linha (tr) que falta
+				cTop := aStk[Len(aStk)][ND_TAG]
+				If cTop == "table" .Or. cTop == "thead" .Or. cTop == "tbody" .Or. cTop == "tfoot"
+					aTr := JcHtmNd("tr")
+					AAdd(aStk[Len(aStk)][ND_KID], aTr)
+					AAdd(aStk, aTr)
+					::nNos++
+				EndIf
+			EndIf
+			If JcHtmTblCx(aStk[Len(aStk)][ND_TAG]) .And. .Not. JcHtmTblOk(cTag, aNo)
+				// elemento que nao pertence a tabela (img, div, span...) vai para antes da tabela, como no navegador
+				JcHtmFstNd(aStk, aNo)
+			Else
+				AAdd(aStk[Len(aStk)][ND_KID], aNo)
+			EndIf
+			::nNos++
+			nPos := nEnd + 1
+			// o HTML descarta a primeira quebra de linha logo depois de <pre> e <textarea>
+			If cTag == "pre" .Or. cTag == "textarea"
+				If SubStr(cHtml, nPos, 1) == Chr(13)
+					nPos++
+				EndIf
+				If SubStr(cHtml, nPos, 1) == Chr(10)
+					nPos++
+				EndIf
+			EndIf
+			If cTag == "style" .Or. cTag == "script"
+				nFim := At("</" + cTag, cLow, nPos)
+				If nFim == 0
+					nFim := nLen + 1
+				EndIf
+				If cTag == "style"
+					AAdd(::aStyles, SubStr(cHtml, nPos, nFim - nPos))
+				ElseIf "var T=" $ SubStr(cHtml, nPos, Min(nFim - nPos, 600))
+					cScr := JcHtmQrTx(SubStr(cHtml, nPos, nFim - nPos))
+					If Len(cScr) > 0
+						::cQr := cScr
+					EndIf
+				Else
+					cScr := SubStr(cHtml, nPos, nFim - nPos)
+					If "new QRCode(" $ cScr
+						JcHtmQrNw(cScr, ::aBar)
+					EndIf
+					If "JsBarcode(" $ cScr
+						JcHtmBcLe(cScr, ::aBar)
+					EndIf
+				EndIf
+				nEnd := At(">", cHtml, nFim)
+				If nEnd > 0
+					nPos := nEnd + 1
+				Else
+					nPos := nLen + 1
+				EndIf
+			ElseIf .Not. lVoid
+				If Len(aStk) < 44
+					AAdd(aStk, aNo)
+				Else
+					AAdd(aOver, cTag)
+				EndIf
+			EndIf
+		Else
+			JcHtmAddTx(aStk[Len(aStk)], "<")
+			nPos++
+		EndIf
+	EndDo
+	JcHtmDmBd(::aRoot)
+	If Len(::cQr) > 0
+		JcHtmDmId(::aRoot, "qrsvg", ::cQr)
+	EndIf
+	For nLt := 1 To Len(::aBar)
+		If Len(::aBar[nLt]) > 2
+			JcHtmDmQr(::aRoot, ::aBar[nLt][1], ::aBar[nLt][2], ::aBar[nLt][3])
+		Else
+			JcHtmDmId(::aRoot, ::aBar[nLt][1], ::aBar[nLt][2])
+		EndIf
+	Next nLt
+
+Return ::aRoot
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmDmBd
+Leva para dentro do <body> o que o navegador tambem leva: texto e elementos soltos antes dele (no <html> ou no <head>) e
+depois de </body>. Documento sem <body> (trecho de HTML) ganha um, como no navegador (margem padrao de 8 px).
+/*/
+Static Function JcHtmDmBd(aRoot)
+
+	Local aBody := Nil
+	Local aAnt  := {}
+	Local aDep  := {}
+	Local aKids := aRoot[ND_KID]
+	Local aPai  := aRoot
+	Local nI    := 0
+	Local lTem  := .F.
+
+	For nI := 1 To Len(aKids)
+		If aKids[nI][ND_TAG] == "body"
+			lTem := .T.
+		ElseIf aKids[nI][ND_TAG] == "html" .And. AScan(aKids[nI][ND_KID], {|x| x[ND_TAG] == "body"}) > 0
+			lTem := .T.
+		EndIf
+	Next nI
+	If .Not. lTem
+		nI := AScan(aKids, {|x| x[ND_TAG] == "html"})
+		If nI > 0
+			aPai := aKids[nI]
+		EndIf
+		AAdd(aPai[ND_KID], JcHtmNd("body"))
+	EndIf
+	JcHtmDmMv(aRoot, @aBody, aAnt, aDep)
+	If ValType(aBody) == "A" .And. (Len(aAnt) > 0 .Or. Len(aDep) > 0)
+		For nI := 1 To Len(aBody[ND_KID])
+			AAdd(aAnt, aBody[ND_KID][nI])
+		Next nI
+		For nI := 1 To Len(aDep)
+			AAdd(aAnt, aDep[nI])
+		Next nI
+		aBody[ND_KID] := aAnt
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmDmMv
+Percorre #root, <html> e <head> separando o que vai para o <body>: aAnt (antes dele) e aDep (depois).
+/*/
+Static Function JcHtmDmMv(aPai, aBody, aAnt, aDep)
+
+	Local aKids := aPai[ND_KID]
+	Local aFica := {}
+	Local aNo   := {}
+	Local cTg   := ""
+	Local nI    := 0
+	Local nJ    := 0
+	Local lSai  := .F.
+
+	For nI := 1 To Len(aKids)
+		aNo  := aKids[nI]
+		cTg  := aNo[ND_TAG]
+		lSai := .F.
+		If cTg == "html" .Or. cTg == "head"
+			JcHtmDmMv(aNo, @aBody, aAnt, aDep)
+		ElseIf cTg == "body"
+			If ValType(aBody) == "A"
+				// segundo <body>: o navegador ignora a tag e junta o conteudo no primeiro
+				For nJ := 1 To Len(aNo[ND_KID])
+					AAdd(aDep, aNo[ND_KID][nJ])
+				Next nJ
+				Loop
+			EndIf
+			aBody := aNo
+		ElseIf cTg == ""
+			// o espaco entre elementos ja levados vai junto, senao palavras vizinhas se colam
+			lSai := Len(JcHtmTw(StrTran(aNo[ND_TXT], Chr(239) + Chr(187) + Chr(191), ""))) > 0 .Or. Len(aDep) > 0 .Or. ;
+				(Len(aAnt) > 0 .And. .Not. (ValType(aBody) == "A"))
+		Else
+			lSai := .Not. (("|" + cTg + "|") $ "|meta|style|link|title|base|script|noscript|template|")
+		EndIf
+		If .Not. lSai
+			AAdd(aFica, aNo)
+		ElseIf ValType(aBody) == "A"
+			AAdd(aDep, aNo)
+		Else
+			AAdd(aAnt, aNo)
+		EndIf
+	Next nI
+	aPai[ND_KID] := aFica
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmQrTx
+Texto do QR Code de um script de pagina: o literal da variavel T ("var T=" seguido de cadeia JS entre aspas).
+Trata barra invertida, quebras de linha, uXXXX e xXX. Devolve "" se nao achar.
+/*/
+Static Function JcHtmQrTx(cScr)
+
+	Local nP   := At("var T=", cScr)
+	Local cQ   := ""
+	Local cOut := ""
+	Local cC   := ""
+	Local cHx  := ""
+	Local nI   := 0
+	Local nL   := Len(cScr)
+	Local nCp  := 0
+
+	If nP == 0
+		Return ""
+	EndIf
+	nI := nP + 6
+	cQ := SubStr(cScr, nI, 1)
+	If .Not. (cQ == '"' .Or. cQ == "'")
+		Return ""
+	EndIf
+	nI++
+	While nI <= nL
+		cC := SubStr(cScr, nI, 1)
+		If cC == cQ
+			Exit
+		ElseIf cC == Chr(92)
+			nI++
+			cC := SubStr(cScr, nI, 1)
+			If cC == "n" .Or. cC == "r" .Or. cC == "t"
+				cOut += " "
+			ElseIf cC == "u"
+				cHx := SubStr(cScr, nI + 1, 4)
+				nCp := JcHtmQrHx(cHx)
+				If nCp >= 32 .And. nCp <= 255
+					cOut += Chr(nCp)
+				Else
+					cOut += "?"
+				EndIf
+				nI += 4
+			ElseIf cC == "x"
+				cHx := SubStr(cScr, nI + 1, 2)
+				cOut += Chr(JcHtmQrHx(cHx))
+				nI += 2
+			Else
+				cOut += cC
+			EndIf
+		Else
+			cOut += cC
+		EndIf
+		nI++
+	EndDo
+
+Return cOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmQrHx
+Valor de um texto hexadecimal.
+/*/
+Static Function JcHtmQrHx(cHx)
+
+	Local nR := 0
+	Local nI := 0
+
+	For nI := 1 To Len(cHx)
+		nR := (nR * 16) + (At(Upper(SubStr(cHx, nI, 1)), "0123456789ABCDEF") - 1)
+	Next nI
+
+Return nR
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmDmId
+Marca o svg de id cId com o desenho que o script faria (data-cod): o texto do QR Code ou o codigo de barras
+("BAR;modulos;modulo;altura;4 margens;largura total;altura total", em px), para o layout desenhar de verdade.
+/*/
+Static Function JcHtmDmId(aNo, cId, cVal)
+
+	Local nI   := 0
+	Local aKid := aNo[ND_KID]
+	Local cAtu := ""
+
+	If aNo[ND_TAG] == "svg"
+		If aNo[ND_ATT]:hasProperty("id")
+			cAtu := aNo[ND_ATT]["id"]
+		EndIf
+		If ValType(cAtu) == "C" .And. cAtu == cId
+			aNo[ND_ATT]["data-cod"] := cVal
+		EndIf
+	EndIf
+	For nI := 1 To Len(aKid)
+		If .Not. (aKid[nI][ND_TAG] == "")
+			JcHtmDmId(aKid[nI], cId, cVal)
+		EndIf
+	Next nI
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmQrNw
+Le as chamadas new QRCode(document.getElementById("id"), {text: "..." ou atob("..."), width: W, height: H}) de um
+script (QR do PIX em boleto) e guarda {id, desenho, estilo} em aBar. Texto vindo de variavel nao e lido.
+/*/
+Static Function JcHtmQrNw(cScr, aBar)
+
+	Local nPos := At("new QRCode(", cScr)
+	Local nObj := 0
+	Local nTx  := 0
+	Local nP   := 0
+	Local nFim := 0
+	Local cArg := ""
+	Local cObj := ""
+	Local cId  := Nil
+	Local cTxt := Nil
+	Local lB64 := .F.
+
+	While nPos > 0
+		cId  := Nil
+		cTxt := Nil
+		nObj := At("{", cScr, nPos)
+		If nObj > 0 .And. nObj - nPos < 200
+			cArg := SubStr(cScr, nPos + 11, nObj - nPos - 11)
+			nP   := At("getElementById(", cArg)
+			If nP > 0
+				nP += 15
+			Else
+				nP := 1
+			EndIf
+			cId := JcHtmBcSt(cArg, @nP)
+			nTx := At("text", cScr, nObj)
+		Else
+			nTx := 0
+		EndIf
+		If ValType(cId) == "C" .And. nTx > 0 .And. nTx - nObj < 300
+			nP := nTx + 4
+			While nP <= Len(cScr) .And. SubStr(cScr, nP, 1) $ " '" + '"'
+				nP++
+			EndDo
+			If SubStr(cScr, nP, 1) == ":"
+				nP++
+				While nP <= Len(cScr) .And. SubStr(cScr, nP, 1) $ " " + Chr(9) + Chr(10) + Chr(13)
+					nP++
+				EndDo
+				lB64 := (SubStr(cScr, nP, 5) == "atob(")
+				If lB64
+					nP += 5
+				EndIf
+				cTxt := JcHtmBcSt(cScr, @nP)
+			EndIf
+		EndIf
+		If ValType(cTxt) == "C" .And. Len(cTxt) > 0
+			If lB64
+				cTxt := Decode64(cTxt)
+			Else
+				cTxt := StrTran(cTxt, "\/", "/")
+			EndIf
+			nFim := At("}", cScr, nP)
+			cObj := ""
+			If nFim > 0
+				cObj := SubStr(cScr, nObj, nFim - nObj + 1)
+			EndIf
+			// 256 px e o tamanho padrao do qrcode.js
+			AAdd(aBar, {cId, "QRN;" + cTxt, "display:block;width:" + cValToChar(Val(JcHtmBcOp(cObj, "width", "256"))) + "px;height:" + ;
+				cValToChar(Val(JcHtmBcOp(cObj, "height", "256"))) + "px"})
+		EndIf
+		nPos := At("new QRCode(", cScr, nPos + 11)
+	EndDo
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmDmQr
+Poe dentro do elemento de id cId o desenho do QR, como o qrcode.js poe a imagem dentro dele.
+/*/
+Static Function JcHtmDmQr(aNo, cId, cVal, cEst)
+
+	Local nI   := 0
+	Local nQt  := Len(aNo[ND_KID])
+	Local cAtu := ""
+	Local aSv  := {}
+
+	For nI := 1 To nQt
+		If .Not. (aNo[ND_KID][nI][ND_TAG] == "")
+			JcHtmDmQr(aNo[ND_KID][nI], cId, cVal, cEst)
+		EndIf
+	Next nI
+	If aNo[ND_ATT]:hasProperty("id")
+		cAtu := aNo[ND_ATT]["id"]
+		If ValType(cAtu) == "C" .And. cAtu == cId
+			aSv := JcHtmNd("svg")
+			aSv[ND_ATT]["data-cod"] := cVal
+			aSv[ND_ATT]["style"]    := cEst
+			AAdd(aNo[ND_KID], aSv)
+		EndIf
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmBcLe
+Le as chamadas JsBarcode("#id", "digitos", {opcoes}) de um script e guarda {id, desenho} em aBar. So o formato ITF
+(Interleaved 2 of 5, o do boleto) e desenhado; o texto sob as barras (displayValue) nao sai.
+/*/
+Static Function JcHtmBcLe(cScr, aBar)
+
+	Local nPos := At("JsBarcode(", cScr)
+	Local nP   := 0
+	Local nFim := 0
+	Local cSel := Nil
+	Local cVal := Nil
+	Local cObj := ""
+	Local cMod := ""
+	Local cMg  := ""
+	Local cPas := ""
+	Local cAlt := ""
+	Local aMg  := {}
+	Local nLar := 0
+
+	While nPos > 0
+		nP   := nPos + 10
+		cSel := JcHtmBcSt(cScr, @nP)
+		cVal := JcHtmBcSt(cScr, @nP)
+		cObj := ""
+		nFim := At("}", cScr, nP)
+		If nFim > 0 .And. At("{", cScr, nP) > 0 .And. At("{", cScr, nP) < nFim
+			cObj := SubStr(cScr, At("{", cScr, nP), nFim - At("{", cScr, nP) + 1)
+		EndIf
+		If ValType(cSel) == "C" .And. ValType(cVal) == "C" .And. Left(cSel, 1) == "#" .And. Upper(JcHtmBcOp(cObj, "format", "")) == "ITF"
+			cMod := JcHtmBcIt(cVal)
+			If Len(cMod) > 0
+				cMg  := JcHtmBcOp(cObj, "margin", "10")
+				cPas := JcHtmBcOp(cObj, "width", "2")
+				cAlt := JcHtmBcOp(cObj, "height", "100")
+				aMg  := {JcHtmBcOp(cObj, "marginLeft", cMg), JcHtmBcOp(cObj, "marginTop", cMg), JcHtmBcOp(cObj, "marginRight", cMg), JcHtmBcOp(cObj, "marginBottom", cMg)}
+				// tamanho do svg como o JsBarcode calcula: barras (arredondadas para cima) mais as margens
+				nLar := Len(cMod) * Val(cPas)
+				If Int(nLar) < nLar
+					nLar := Int(nLar) + 1
+				EndIf
+				AAdd(aBar, {SubStr(cSel, 2), "BAR;" + cMod + ";" + cPas + ";" + cAlt + ";" + aMg[1] + ";" + aMg[2] + ";" + aMg[3] + ";" + aMg[4] + ";" + ;
+					cValToChar(nLar + Val(aMg[1]) + Val(aMg[3])) + ";" + cValToChar(Val(cAlt) + Val(aMg[2]) + Val(aMg[4]))})
+			EndIf
+		EndIf
+		nPos := At("JsBarcode(", cScr, nPos + 10)
+	EndDo
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmBcSt
+Proxima cadeia entre aspas a partir de nP (pulando espacos e virgulas), avancando nP; Nil se nao houver.
+/*/
+Static Function JcHtmBcSt(cS, nP)
+
+	Local cQ   := ""
+	Local cRet := ""
+	Local nF   := 0
+
+	While nP <= Len(cS) .And. SubStr(cS, nP, 1) $ " ," + Chr(9) + Chr(10) + Chr(13)
+		nP++
+	EndDo
+	cQ := SubStr(cS, nP, 1)
+	If .Not. (cQ == '"' .Or. cQ == "'")
+		Return Nil
+	EndIf
+	nF := At(cQ, cS, nP + 1)
+	If nF == 0
+		Return Nil
+	EndIf
+	cRet := SubStr(cS, nP + 1, nF - nP - 1)
+	nP   := nF + 1
+
+Return cRet
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmBcOp
+Valor (texto sem aspas) da chave cKey no objeto de opcoes JavaScript, ou cDef.
+/*/
+Static Function JcHtmBcOp(cObj, cKey, cDef)
+
+	Local nPos := At(cKey, cObj)
+	Local nP   := 0
+	Local cRet := ""
+	Local cC   := ""
+
+	While nPos > 0
+		nP := nPos + Len(cKey)
+		While SubStr(cObj, nP, 1) == " "
+			nP++
+		EndDo
+		If SubStr(cObj, nP, 1) == ":"
+			nP++
+			While nP <= Len(cObj)
+				cC := SubStr(cObj, nP, 1)
+				If cC == "," .Or. cC == "}" .Or. cC == Chr(10) .Or. cC == Chr(13)
+					Exit
+				EndIf
+				cRet += cC
+				nP++
+			EndDo
+			If At("//", cRet) > 0
+				cRet := Left(cRet, At("//", cRet) - 1)
+			EndIf
+			cRet := StrTran(StrTran(JcHtmTw(cRet), '"', ""), "'", "")
+			Return cRet
+		EndIf
+		nPos := At(cKey, cObj, nPos + 1)
+	EndDo
+
+Return cDef
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmBcIt
+Modulos ("1" barra, "0" espaco) do Interleaved 2 of 5, iguais aos do JsBarcode: barra larga = 3 modulos. Devolve ""
+se o valor nao for um numero par de digitos (o JsBarcode tambem nao desenha).
+/*/
+Static Function JcHtmBcIt(cDig)
+
+	Local aBin := {"00110", "10001", "01001", "11000", "00101", "10100", "01100", "00011", "10010", "01010"}
+	Local cRet := "1010"
+	Local cA   := ""
+	Local cB   := ""
+	Local nI   := 0
+	Local nK   := 0
+
+	If Len(cDig) == 0 .Or. .Not. (Mod(Len(cDig), 2) == 0)
+		Return ""
+	EndIf
+	For nI := 1 To Len(cDig)
+		If .Not. (SubStr(cDig, nI, 1) $ "0123456789")
+			Return ""
+		EndIf
+	Next nI
+	For nI := 1 To Len(cDig) Step 2
+		cA := aBin[Val(SubStr(cDig, nI, 1)) + 1]
+		cB := aBin[Val(SubStr(cDig, nI + 1, 1)) + 1]
+		For nK := 1 To 5
+			If SubStr(cA, nK, 1) == "1"
+				cRet += "111"
+			Else
+				cRet += "1"
+			EndIf
+			If SubStr(cB, nK, 1) == "1"
+				cRet += "000"
+			Else
+				cRet += "0"
+			EndIf
+		Next nK
+	Next nI
+
+Return cRet + "11101"
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmTw
+Remove espacos, tabs, CR e LF das duas pontas (o AllTrim do ADVPL so remove espacos).
+/*/
+Static Function JcHtmTw(cS)
+
+	Local nI := 1
+	Local nF := Len(cS)
+	Local cC := ""
+
+	While nI <= nF
+		cC := SubStr(cS, nI, 1)
+		If cC == " " .Or. cC == Chr(9) .Or. cC == Chr(10) .Or. cC == Chr(13)
+			nI++
+		Else
+			Exit
+		EndIf
+	EndDo
+	While nF >= nI
+		cC := SubStr(cS, nF, 1)
+		If cC == " " .Or. cC == Chr(9) .Or. cC == Chr(10) .Or. cC == Chr(13)
+			nF--
+		Else
+			Exit
+		EndIf
+	EndDo
+
+Return SubStr(cS, nI, (nF - nI) + 1)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmNd
+Cria um no vazio.
+/*/
+Static Function JcHtmNd(cTag)
+Return {cTag, "", JsonObject():New(), {}, {}, Nil, Nil, Nil}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmTblCx
+A tag e um contexto de tabela que nao aceita texto (table, thead, tbody, tfoot, tr)?
+/*/
+Static Function JcHtmTblCx(cTag)
+Return (cTag == "table" .Or. cTag == "thead" .Or. cTag == "tbody" .Or. cTag == "tfoot" .Or. cTag == "tr")
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmTblOk
+A tag pode ficar onde esta dentro de table/thead/tbody/tfoot/tr (estrutura de tabela, style, script, template, form e
+input hidden)? As demais sofrem "foster parenting".
+/*/
+Static Function JcHtmTblOk(cTag, aNo)
+
+	Local cTp := ""
+
+	If ("|" + cTag + "|") $ "|caption|colgroup|col|thead|tbody|tfoot|tr|td|th|style|script|template|form|"
+		Return .T.
+	EndIf
+	If cTag == "input"
+		If aNo[ND_ATT]:hasProperty("type")
+			cTp := aNo[ND_ATT]["type"]
+			If ValType(cTp) == "C" .And. Lower(AllTrim(cTp)) == "hidden"
+				Return .T.
+			EndIf
+		EndIf
+	EndIf
+
+Return .F.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmFstNd
+Insere o elemento aNo antes da tabela mais proxima da pilha (foster parenting); o elemento ainda e empilhado pelo chamador.
+/*/
+Static Function JcHtmFstNd(aStk, aNo)
+
+	Local nT    := Len(aStk)
+	Local aKids := {}
+	Local nP    := 0
+	Local nI    := 0
+
+	While nT > 1 .And. .Not. (aStk[nT][ND_TAG] == "table")
+		nT--
+	EndDo
+	If nT <= 1
+		AAdd(aStk[Len(aStk)][ND_KID], aNo)
+		Return Nil
+	EndIf
+	aKids := aStk[nT - 1][ND_KID]
+	For nI := Len(aKids) To 1 Step -1
+		If aKids[nI] == aStk[nT]
+			nP := nI
+			Exit
+		EndIf
+	Next nI
+	If nP == 0
+		AAdd(aStk[Len(aStk)][ND_KID], aNo)
+		Return Nil
+	EndIf
+	ASize(aKids, Len(aKids) + 1)
+	AIns(aKids, nP)
+	aKids[nP] := aNo
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmFoster
+Texto solto dentro de table/tbody/tr vai para antes da tabela (como o navegador faz, "foster parenting").
+/*/
+Static Function JcHtmFoster(aStk, cTxt)
+
+	Local nT    := Len(aStk)
+	Local aPai  := {}
+	Local aKids := {}
+	Local aTb   := {}
+	Local aNo   := {}
+	Local nP    := 0
+	Local nI    := 0
+
+	While nT > 1 .And. .Not. (aStk[nT][ND_TAG] == "table")
+		nT--
+	EndDo
+	If nT <= 1
+		JcHtmAddTx(aStk[Len(aStk)], cTxt)
+		Return Nil
+	EndIf
+	aTb   := aStk[nT]
+	aPai  := aStk[nT - 1]
+	aKids := aPai[ND_KID]
+	For nI := Len(aKids) To 1 Step -1
+		If aKids[nI] == aTb
+			nP := nI
+			Exit
+		EndIf
+	Next nI
+	If nP == 0
+		Return Nil
+	EndIf
+	If nP > 1
+		If aKids[nP - 1][ND_TAG] == ""
+			aKids[nP - 1][ND_TXT] += cTxt
+			Return Nil
+		EndIf
+	EndIf
+	aNo := JcHtmNd("")
+	aNo[ND_TXT] := cTxt
+	ASize(aKids, Len(aKids) + 1)
+	AIns(aKids, nP)
+	aKids[nP] := aNo
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmAddTx
+Acrescenta texto ao pai, juntando com o no de texto anterior se houver.
+/*/
+Static Function JcHtmAddTx(aPai, cTxt)
+
+	Local aKids := aPai[ND_KID]
+	Local aNo   := {}
+	Local nQ    := Len(aKids)
+
+	If nQ > 0
+		If aKids[nQ][ND_TAG] == ""
+			aKids[nQ][ND_TXT] += cTxt
+			Return Nil
+		EndIf
+	EndIf
+	aNo := JcHtmNd("")
+	aNo[ND_TXT] := cTxt
+	AAdd(aKids, aNo)
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmIsAl
+O caractere e uma letra A-Z?
+/*/
+Static Function JcHtmIsAl(cC)
+Return (Len(cC) == 1 .And. Upper(cC) >= "A" .And. Upper(cC) <= "Z")
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmTgEnd
+Posicao do ">" que fecha a tag iniciada em nPos, ignorando ">" dentro de aspas de valor de atributo. 0 se nao achar.
+/*/
+Static Function JcHtmTgEnd(cH, nPos)
+
+	Local nI  := nPos + 1
+	Local nL  := Len(cH)
+	Local cQ  := ""
+	Local cC  := ""
+	Local nGt := At(">", cH, nPos + 1)
+	Local cSg := ""
+	Local cPv := ""
+
+	If nGt == 0
+		Return 0
+	EndIf
+	// caminho rapido: antes do primeiro ">" as aspas estao fechadas (quantidade par de cada tipo)
+	cSg := SubStr(cH, nPos + 1, nGt - nPos - 1)
+	If Mod(Len(cSg) - Len(StrTran(cSg, '"', "")), 2) == 0 .And. Mod(Len(cSg) - Len(StrTran(cSg, "'", "")), 2) == 0
+		Return nGt
+	EndIf
+
+	// aspas so abrem um valor depois de "=" (como no navegador: style=;"> tem o valor ;" sem aspas)
+	While nI <= nL
+		cC := SubStr(cH, nI, 1)
+		If Len(cQ) > 0
+			If cC == cQ
+				cQ := ""
+			EndIf
+		ElseIf (cC == '"' .Or. cC == "'") .And. cPv == "="
+			cQ := cC
+		ElseIf cC == ">"
+			Return nI
+		EndIf
+		If .Not. (cC == " " .Or. cC == Chr(9) .Or. cC == Chr(10) .Or. cC == Chr(13))
+			cPv := cC
+		EndIf
+		nI++
+	EndDo
+
+Return 0
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmStart
+Interpreta o miolo de uma tag de abertura (sem < e >): nome, atributos e se e void/autofechada.
+/*/
+Static Function JcHtmStart(cIn, lVoid)
+
+	Local nI    := 1
+	Local nL    := Len(cIn)
+	Local nIni  := 1
+	Local cNome := ""
+	Local cAt   := ""
+	Local cVl   := ""
+	Local cQ    := ""
+	Local cCh   := ""
+	Local nFim  := 0
+	Local lSelf := .F.
+	Local aNo   := {}
+	Local cWs   := " " + Chr(9) + Chr(10) + Chr(13)
+
+	If nL > 0 .And. SubStr(cIn, nL, 1) == "/"
+		lSelf := .T.
+		cIn   := Left(cIn, nL - 1)
+		nL    := Len(cIn)
+	EndIf
+
+	While nI <= nL
+		cCh := SubStr(cIn, nI, 1)
+		If cCh $ cWs .Or. cCh == "/"
+			Exit
+		EndIf
+		nI++
+	EndDo
+	cNome := SubStr(cIn, 1, nI - 1)
+	aNo := JcHtmNd(Lower(cNome))
+
+	While nI <= nL
+		cCh := SubStr(cIn, nI, 1)
+		If cCh $ cWs .Or. cCh == "/"
+			nI++
+			Loop
+		EndIf
+		nIni := nI
+		While nI <= nL
+			cCh := SubStr(cIn, nI, 1)
+			If cCh $ cWs .Or. cCh == "=" .Or. cCh == "/"
+				Exit
+			EndIf
+			nI++
+		EndDo
+		cAt := SubStr(cIn, nIni, nI - nIni)
+		cVl := ""
+		While nI <= nL .And. SubStr(cIn, nI, 1) $ cWs
+			nI++
+		EndDo
+		If nI <= nL .And. SubStr(cIn, nI, 1) == "="
+			nI++
+			While nI <= nL .And. SubStr(cIn, nI, 1) $ cWs
+				nI++
+			EndDo
+			If nI <= nL
+				cQ := SubStr(cIn, nI, 1)
+				If cQ == '"' .Or. cQ == "'"
+					nI++
+					nFim := At(cQ, cIn, nI)
+					If nFim == 0
+						cVl := SubStr(cIn, nI)
+						nI  := nL + 1
+					Else
+						cVl := SubStr(cIn, nI, nFim - nI)
+						nI  := nFim + 1
+					EndIf
+				Else
+					nIni := nI
+					While nI <= nL .And. .Not. (SubStr(cIn, nI, 1) $ cWs)
+						nI++
+					EndDo
+					cVl := SubStr(cIn, nIni, nI - nIni)
+				EndIf
+			EndIf
+		EndIf
+		If Len(cAt) > 0
+			aNo[ND_ATT][Lower(cAt)] := JcHtmEnt(cVl)
+		EndIf
+	EndDo
+
+	lVoid := lSelf .Or. ("," + aNo[ND_TAG] + "," $ ",br,hr,img,input,meta,link,col,area,base,source,wbr,param,track,embed,")
+
+Return aNo
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmClose
+Fecha o elemento aberto mais proximo com a tag informada (e tudo que estiver aberto dentro dele).
+/*/
+Static Function JcHtmClose(aStk, cTag)
+
+	Local nI := Len(aStk)
+
+	While nI > 1
+		If aStk[nI][ND_TAG] == cTag
+			ASize(aStk, nI - 1)
+			Exit
+		EndIf
+		nI--
+	EndDo
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmImpl
+Fechamentos implicitos antes de abrir cTag: p fecha com bloco; li, td/th, tr e secoes de tabela fecham o anterior.
+/*/
+Static Function JcHtmImpl(aStk, cTag)
+
+	Local nI := Len(aStk)
+	Local cT := ""
+
+	If "," + cTag + "," $ ",address,article,aside,blockquote,div,dl,fieldset,footer,form,h1,h2,h3,h4,h5,h6,header,hr,main,nav,ol,p,pre,section,table,ul,"
+		While nI > 1
+			cT := aStk[nI][ND_TAG]
+			If cT == "p"
+				ASize(aStk, nI - 1)
+				Exit
+			ElseIf "," + cT + "," $ ",span,b,i,u,a,font,strong,em,small,big,sub,sup,label,"
+				nI--
+			Else
+				Exit
+			EndIf
+		EndDo
+	ElseIf cTag == "li"
+		While nI > 1
+			cT := aStk[nI][ND_TAG]
+			If cT == "li"
+				ASize(aStk, nI - 1)
+				Exit
+			ElseIf cT == "ul" .Or. cT == "ol"
+				Exit
+			EndIf
+			nI--
+		EndDo
+	ElseIf cTag == "td" .Or. cTag == "th"
+		While nI > 1
+			cT := aStk[nI][ND_TAG]
+			If cT == "td" .Or. cT == "th"
+				ASize(aStk, nI - 1)
+				Exit
+			ElseIf "," + cT + "," $ ",tr,table,thead,tbody,tfoot,"
+				Exit
+			EndIf
+			nI--
+		EndDo
+	ElseIf cTag == "tr"
+		While nI > 1
+			cT := aStk[nI][ND_TAG]
+			If cT == "tr"
+				ASize(aStk, nI - 1)
+				Exit
+			ElseIf "," + cT + "," $ ",table,thead,tbody,tfoot,"
+				Exit
+			EndIf
+			nI--
+		EndDo
+	ElseIf cTag == "thead" .Or. cTag == "tbody" .Or. cTag == "tfoot"
+		While nI > 1
+			cT := aStk[nI][ND_TAG]
+			If cT == "thead" .Or. cT == "tbody" .Or. cT == "tfoot"
+				ASize(aStk, nI - 1)
+				Exit
+			ElseIf cT == "table"
+				Exit
+			EndIf
+			nI--
+		EndDo
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmEnt
+Decodifica entidades HTML (nomeadas e numericas) para CP-1252. Entidade desconhecida fica como esta.
+/*/
+Static Function JcHtmEnt(cTxt)
+
+	Local cOut  := ""
+	Local nPos  := 1
+	Local nAmp  := 0
+	Local nSem  := 0
+	Local nP    := 0
+	Local nCod  := 0
+	Local cNome := ""
+	Local cTab  := ""
+
+	If At("&", cTxt) == 0
+		Return cTxt
+	EndIf
+	cTab := JcHtmTbEn()
+
+	While nPos <= Len(cTxt)
+		nAmp := At("&", cTxt, nPos)
+		If nAmp == 0
+			cOut += SubStr(cTxt, nPos)
+			Exit
+		EndIf
+		cOut += SubStr(cTxt, nPos, nAmp - nPos)
+		nSem := At(";", cTxt, nAmp)
+		If nSem == 0 .Or. (nSem - nAmp) > 10
+			cOut += "&"
+			nPos := nAmp + 1
+			Loop
+		EndIf
+		cNome := SubStr(cTxt, nAmp + 1, nSem - nAmp - 1)
+		nCod  := -1
+		If Left(cNome, 1) == "#"
+			If Lower(SubStr(cNome, 2, 1)) == "x"
+				nCod := JcHtmHex(SubStr(cNome, 3))
+			Else
+				nCod := Val(SubStr(cNome, 2))
+			EndIf
+		Else
+			nP := At(";" + cNome + "=", cTab)
+			If nP > 0
+				nCod := Val(SubStr(cTab, nP + Len(cNome) + 2, 5))
+				If nCod >= 128 .And. nCod <= 159
+					nCod += 100000
+				EndIf
+			EndIf
+		EndIf
+		If nCod >= 100128
+			cOut += Chr(nCod - 100000)
+			nPos := nSem + 1
+		ElseIf nCod >= 0
+			cOut += JcHtmU2W(nCod)
+			nPos := nSem + 1
+		Else
+			cOut += "&"
+			nPos := nAmp + 1
+		EndIf
+	EndDo
+
+Return cOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmHex
+Valor de um texto hexadecimal.
+/*/
+Static Function JcHtmHex(cHex)
+
+	Local nV := 0
+	Local nI := 0
+	Local nD := 0
+
+	For nI := 1 To Len(cHex)
+		nD := At(Upper(SubStr(cHex, nI, 1)), "0123456789ABCDEF")
+		If nD == 0
+			Exit
+		EndIf
+		nV := (nV * 16) + (nD - 1)
+	Next nI
+
+Return nV
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmU2W
+Codigo Unicode para o caractere CP-1252 (ou "?" se nao existir).
+/*/
+Static Function JcHtmU2W(nCode)
+
+	Local cTab := ";8364=128;8218=130;402=131;8222=132;8230=133;8224=134;8225=135;710=136;8240=137;352=138;8249=139;338=140;381=142;8216=145;8217=146;8220=147;8221=148;8226=149;8211=150;8212=151;732=152;8482=153;353=154;8250=155;339=156;382=158;376=159;"
+	Local nP   := 0
+
+	If (nCode >= 32 .And. nCode < 127) .Or. (nCode >= 160 .And. nCode <= 255)
+		Return Chr(nCode)
+	EndIf
+	If nCode == 9 .Or. nCode == 10 .Or. nCode == 13
+		Return Chr(nCode)
+	EndIf
+	nP := At(";" + cValToChar(nCode) + "=", cTab)
+	If nP > 0
+		Return Chr(Val(SubStr(cTab, nP + Len(cValToChar(nCode)) + 2, 4)))
+	EndIf
+
+Return "?"
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmTbEn
+Tabela de entidades nomeadas: ";nome=codigo;". Gerada por script.
+/*/
+Static Function JcHtmTbEn()
+
+	Local cT := ""
+
+	cT := ";AElig=198;Aacute=193;Acirc=194;Agrave=192;Aring=197;Atilde=195;Auml=196;Ccedil=199;ETH=208;Eacu" + ;
+		"te=201;Ecirc=202;Egrave=200;Euml=203;Iacute=205;Icirc=206;Igrave=204;Iuml=207;Ntilde=209;Oacute=" + ;
+		"211;Ocirc=212;Ograve=210;Oslash=216;Otilde=213;Ouml=214;THORN=222;Uacute=218;Ucirc=219;Ugrave=21" + ;
+		"7;Uuml=220;Yacute=221;aacute=225;acirc=226;acute=180;aelig=230;agrave=224;amp=38;apos=39;aring=2" + ;
+		"29;atilde=227;auml=228;bdquo=132;brvbar=166;bull=149;ccedil=231;cedil=184;cent=162;copy=169;curr" + ;
+		"en=164;dagger=134;deg=176;divide=247;eacute=233;ecirc=234;egrave=232;eth=240;euml=235;euro=128;f" + ;
+		"rac12=189;frac14=188;frac34=190;gt=62;hellip=133;iacute=237;icirc=238;iexcl=161;igrave=236;iques" + ;
+		"t=191;iuml=239;laquo=171;ldquo=147;lsquo=145;lt=60;macr=175;mdash=151;micro=181;middot=183;nbsp=" + ;
+		"160;ndash=150;not=172;ntilde=241;oacute=243;ocirc=244;ograve=242;ordf=170;ordm=186;oslash=248;ot" + ;
+		"ilde=245;ouml=246;para=182;permil=137;plusmn=177;pound=163;quot=34;raquo=187;rdquo=148;reg=174;r" + ;
+		"squo=146;sbquo=130;sect=167;shy=173;sup1=185;sup2=178;sup3=179;szlig=223;thorn=254;times=215;tra" + ;
+		"de=153;uacute=250;ucirc=251;ugrave=249;uml=168;uuml=252;yacute=253;yen=165;yuml=255;"
+
+Return cT

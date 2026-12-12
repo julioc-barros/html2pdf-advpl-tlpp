@@ -1,0 +1,251 @@
+/*
+	Html2PDF (ADVPL/TLPP) - conversor de HTML e CSS para PDF 100% em ADVPL/TLPP, sem navegador.
+	Copyright (c) 2026 Julio | juliocbarros339@gmail.com
+	Licenca: MIT com Commons Clause (veja o arquivo LICENSE): uso livre, proibido vender.
+*/
+#include "tlpp-core.th"
+#include "TOTVS.CH"
+#include "jc.h2p.ch"
+
+namespace jc.h2p
+
+/*
+	CONVERSAO DE ARQUIVO (jc.h2p): le um .html do disco do servidor, converte no motor nativo e grava o .pdf.
+	Chamada de fora do namespace: jc.h2p.U_JcH2pArq(cHtml, cPdf).
+	Documento de varias paginas montadas uma a uma: jc.h2p.U_JcH2pPags(aPaginas, cPasta, cSaida).
+*/
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcH2pMem
+Converte um HTML que esta numa variavel em PDF, tudo em memoria (nenhum arquivo e gravado). E a porta de entrada mais simples:
+o PDF volta como texto binario, pronto para MemoWrite, anexo de e-mail ou resposta REST.
+@param cHtml, character, o HTML completo (com ou sem DOCTYPE; o CSS pode vir em <style>)
+@param cErro, character, por referencia: "" se deu certo; senao a mensagem de erro
+@param cBase, character, opcional: pasta do servidor onde procurar imagens com caminho relativo (com a barra no fim)
+@param cCs, character, opcional: "utf8", "cp1252" ou "auto" (padrao: auto = BOM ou <meta charset>)
+@return character, os bytes do PDF ("" se deu erro)
+@author Julio | juliocbarros339@gmail.com
+@since 11/12/2026
+/*/
+User Function JcH2pMem(cHtml, cErro, cBase, cCs)
+
+	Local oC    := Nil
+	Local aRet  := {}
+	Local cPdf  := ""
+	Local oEx   := Nil
+	Local bErr  := ErrorBlock({|oE| Break(oE)})
+
+	cErro := ""
+	If ValType(cBase) <> "C"
+		cBase := ""
+	EndIf
+	If ValType(cCs) <> "C" .Or. Len(cCs) == 0
+		cCs := "auto"
+	EndIf
+	If ValType(cHtml) <> "C" .Or. Len(cHtml) == 0
+		ErrorBlock(bErr)
+		cErro := "html vazio"
+		Return ""
+	EndIf
+	Begin Sequence
+		oC   := Conversor():New()
+		cHtml := oC:Decodifica(cHtml, cCs)
+		aRet := oC:ConverterBytes(cHtml, cBase)
+		cErro := aRet[1]
+		If Empty(cErro) .And. Len(aRet[2]) > 0
+			cPdf := aRet[2]
+		ElseIf Empty(cErro)
+			cErro := "conversor devolveu pdf vazio"
+		EndIf
+	Recover Using oEx
+		cErro := oEx:Description
+	End Sequence
+	ErrorBlock(bErr)
+
+Return cPdf
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcH2pArq
+Converte um arquivo HTML (Windows-1252 ou UTF-8; o conversor detecta) em PDF e grava o arquivo de saida. Imagens relativas
+(logo) sao procuradas na pasta do HTML.
+@param cHtml, character, caminho do .html no servidor (a partir do RootPath, ou completo dentro dele)
+@param cPdf, character, caminho do .pdf a gravar (idem)
+@return character, "" se deu certo; senao a mensagem de erro
+@author Julio | juliocbarros339@gmail.com
+@since 03/12/2026
+/*/
+User Function JcH2pArq(cHtml, cPdf)
+
+	Local cTxt  := ""
+	Local cBase := ""
+	Local nP    := 0
+	Local oC    := Nil
+	Local aRet  := {}
+	Local nH    := 0
+	Local cErro := ""
+	Local oEx   := Nil
+	Local bErr  := ErrorBlock({|oE| Break(oE)})
+
+	cHtml := JcH2pRel(cHtml)
+	cPdf  := JcH2pRel(cPdf)
+	cTxt  := JcH2pLe(cHtml)
+	nP    := Max(RAt("/", cHtml), RAt("\", cHtml))
+	If Len(cTxt) == 0
+		ErrorBlock(bErr)
+		Return "html vazio ou nao encontrado: " + cHtml
+	EndIf
+	If nP > 0
+		cBase := Left(cHtml, nP)
+	EndIf
+	Begin Sequence
+		oC   := Conversor():New()
+		cTxt := oC:Decodifica(cTxt, "auto")
+		aRet := oC:ConverterBytes(cTxt, cBase)
+		cErro := aRet[1]
+		If Empty(cErro) .And. Len(aRet[2]) > 0
+			nH := FCreate(cPdf)
+			If nH < 0
+				cErro := "nao gravou o pdf: " + cPdf
+			Else
+				FWrite(nH, aRet[2])
+				FClose(nH)
+			EndIf
+		ElseIf Empty(cErro)
+			cErro := "conversor devolveu pdf vazio"
+		EndIf
+	Recover Using oEx
+		cErro := oEx:Description
+	End Sequence
+	ErrorBlock(bErr)
+
+Return cErro
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcH2pPags
+Converte paginas HTML que estao na memoria e junta tudo num PDF so (o lugar de um Chrome por pagina seguido do pdftk).
+Os arquivos de cada pagina sao apagados no fim; um PDF de saida antigo com o mesmo nome e apagado antes.
+@param aPaginas, array, {nome do arquivo .html, conteudo} de cada pagina, na ordem
+@param cPasta, character, pasta de trabalho no servidor, com a barra no fim (ex.: /spool/)
+@param cSaida, character, nome do .pdf final, gravado em cPasta
+@return character, "" se deu certo; senao a mensagem de erro
+@author Julio | juliocbarros339@gmail.com
+@since 11/12/2026
+/*/
+User Function JcH2pPags(aPaginas, cPasta, cSaida)
+
+	Local aPdfs := {}
+	Local cHtml := ""
+	Local cPdf  := ""
+	Local cErro := ""
+	Local cNome := ""
+	Local nI    := 0
+	Local lOk   := .F.
+	Local oEx   := Nil
+	Local bErr  := ErrorBlock({|oE| Break(oE)})
+
+	If ValType(aPaginas) <> "A" .Or. Len(aPaginas) == 0
+		ErrorBlock(bErr)
+		Return "nenhuma pagina informada"
+	EndIf
+	If ValType(cPasta) <> "C" .Or. ValType(cSaida) <> "C" .Or. Empty(cSaida)
+		ErrorBlock(bErr)
+		Return "cPasta e cSaida devem ser texto"
+	EndIf
+
+	Begin Sequence
+		// os nomes das paginas viram arquivos dentro de cPasta: nao aceita barra, ponto-ponto nem dois-pontos
+		For nI := 1 To Len(aPaginas)
+			If ValType(aPaginas[nI]) <> "A" .Or. Len(aPaginas[nI]) < 2 .Or. ValType(aPaginas[nI][1]) <> "C" .Or. ValType(aPaginas[nI][2]) <> "C"
+				cErro := "pagina " + cValToChar(nI) + " deve ser {nome, html}"
+				Exit
+			EndIf
+			cNome := aPaginas[nI][1]
+			If Empty(cNome) .Or. "/" $ cNome .Or. "\" $ cNome .Or. ".." $ cNome .Or. ":" $ cNome
+				cErro := "nome de pagina invalido: " + cNome
+				Exit
+			EndIf
+		Next nI
+		If Empty(cErro)
+			FErase(cPasta + cSaida, , .F.)
+			For nI := 1 To Len(aPaginas)
+				cHtml := cPasta + aPaginas[nI][1]
+				cPdf  := cPasta + aPaginas[nI][1] + ".pdf"
+				If .Not. MemoWrite(cHtml, aPaginas[nI][2])
+					cErro := "nao gravou o html: " + cHtml
+					Exit
+				EndIf
+				cErro := jc.h2p.U_JcH2pArq(cHtml, cPdf)
+				AAdd(aPdfs, cPdf)
+				FErase(cHtml, , .F.)
+				If .Not. Empty(cErro)
+					Exit
+				EndIf
+			Next nI
+			If Empty(cErro)
+				lOk := jc.h2p.U_JcPdfJoin(aPdfs, cPasta + cSaida, @cErro)
+				If .Not. lOk .And. Empty(cErro)
+					cErro := "nao juntou os PDFs"
+				EndIf
+			EndIf
+		EndIf
+	Recover Using oEx
+		cErro := "erro ao montar o documento: " + oEx:Description
+	End Sequence
+	ErrorBlock(bErr)
+	For nI := 1 To Len(aPdfs)
+		FErase(aPdfs[nI], , .F.)
+	Next nI
+
+Return cErro
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcH2pRel
+Caminho como o Protheus abre: um caminho completo do sistema operacional dentro do RootPath perde o RootPath.
+/*/
+Static Function JcH2pRel(cArq)
+
+	Local cRaiz := StrTran(GetSrvProfString("RootPath", ""), "\", "/")
+	Local cNor  := StrTran(cArq, "\", "/")
+
+	While Right(cRaiz, 1) == "/"
+		cRaiz := Left(cRaiz, Len(cRaiz) - 1)
+	EndDo
+	If Len(cRaiz) == 0 .Or. .Not. (Lower(Left(cNor, Len(cRaiz) + 1)) == Lower(cRaiz) + "/")
+		Return cArq
+	EndIf
+	cNor := SubStr(cNor, Len(cRaiz) + 1)
+	While Left(cNor, 2) == "//"
+		cNor := SubStr(cNor, 2)
+	EndDo
+
+Return cNor
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcH2pLe
+Le o arquivo inteiro em blocos (sem o limite de 64 KB do MemoRead).
+/*/
+Static Function JcH2pLe(cArq)
+
+	Local nH   := FOpen(cArq, 0)
+	Local nSz  := 0
+	Local cBuf := ""
+	Local cOut := ""
+	Local nLid := 0
+
+	If nH < 0
+		Return ""
+	EndIf
+	nSz := FSeek(nH, 0, 2)
+	FSeek(nH, 0, 0)
+	While nSz > 0
+		cBuf := Space(Min(nSz, 60000))
+		nLid := FRead(nH, @cBuf, Len(cBuf))
+		If nLid <= 0
+			Exit
+		EndIf
+		cOut += Left(cBuf, nLid)
+		nSz  -= nLid
+	EndDo
+	FClose(nH)
+
+Return cOut

@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Página de exemplo do Html2PDF</title>
+<style>
+  @page { size: A4; margin: 15mm }
+  :root { --cor: #1f4e79; --clara: #eaf1f8 }
+  body { font-family: Arial, sans-serif; font-size: 12px; color: #222 }
+  h1 { color: var(--cor); border-bottom: 3px solid var(--cor); padding-bottom: 6px }
+  .cards { display: flex; gap: 10px; margin: 12px 0 }
+  .card { flex: 1; padding: 10px 14px; border-radius: 10px; color: #fff; background: linear-gradient(135deg, var(--cor), #5b9bd5) }
+  .card b { display: block; font-size: 22px }
+  .grade { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0 }
+  .grade div { background: var(--clara); border-left: 5px solid var(--cor); padding: 8px; border-radius: 4px }
+  table { width: 100%; border-collapse: collapse; margin-top: 12px }
+  th { background: var(--cor); color: #fff; padding: 5px 8px; text-align: left }
+  td { padding: 4px 8px; border-bottom: 1px solid #ccd }
+  tbody tr:nth-child(even) td { background: #f6f9fc }
+  .direita { text-align: right }
+  .qr { width: 90px; height: 90px; float: right; margin: 0 0 8px 12px }
+</style>
+</head>
+<body>
+<h1>Html2PDF em ADVPL/TLPP</h1>
+<div id="qr1" class="qr"></div>
+<p>Esta página serve para você testar o conversor sem escrever nenhum ADVPL: envie este arquivo ao endpoint
+<code>POST /jc/h2p/pdf</code> (veja o guia de uso) ou use <code>tools/comparar_com_chrome.py</code> para ver, lado a lado,
+o que o Chrome e o Html2PDF fazem com ele. Todo o conteúdo é fictício.</p>
+<p>Tem <b>flexbox</b> (os cartões), <b>grid</b> (as caixas), <b>tabela</b> com zebra, variáveis CSS, degradê,
+bordas arredondadas, texto com <i>itálico</i>, <b>negrito</b> e <u>sublinhado</u>, e um <b>QR Code</b> no canto.</p>
+<div class="cards">
+  <div class="card"><small>Pedidos</small><b>1.284</b></div>
+  <div class="card"><small>Ticket médio</small><b>R$ 312,50</b></div>
+  <div class="card"><small>Entregas no prazo</small><b>97,4%</b></div>
+</div>
+<div class="grade">
+  <div><b>Tabelas</b><br>cabeçalho repetido e linhas que não se partem</div>
+  <div><b>Fontes</b><br>Arial, Times, Courier, DejaVu e @font-face TrueType</div>
+  <div><b>Imagens</b><br>JPEG, PNG, BMP e GIF, de arquivo, data: ou http(s)</div>
+  <div><b>QR Code</b><br>e código de barras ITF</div>
+  <div><b>Senha</b><br>RC4 de 128 bits em ADVPL</div>
+  <div><b>Junção</b><br>vários PDFs em um</div>
+</div>
+<table>
+  <thead><tr><th>Código</th><th>Produto</th><th class="direita">Qtde</th><th class="direita">Valor</th></tr></thead>
+  <tbody>
+    <tr><td>0001</td><td>Caderno universitário 200 fls</td><td class="direita">12</td><td class="direita">R$ 189,00</td></tr>
+    <tr><td>0002</td><td>Caneta esferográfica azul</td><td class="direita">48</td><td class="direita">R$ 72,00</td></tr>
+    <tr><td>0003</td><td>Lápis preto HB</td><td class="direita">30</td><td class="direita">R$ 37,50</td></tr>
+    <tr><td>0004</td><td>Papel sulfite A4 (resma)</td><td class="direita">10</td><td class="direita">R$ 430,00</td></tr>
+    <tr><td>0005</td><td>Pasta suspensa</td><td class="direita">25</td><td class="direita">R$ 112,50</td></tr>
+  </tbody>
+</table>
+<script>new QRCode(document.getElementById("qr1"), {text: "https://exemplo.invalid/html2pdf", width: 90, height: 90});</script>
+</body>
+</html>

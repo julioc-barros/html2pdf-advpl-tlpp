@@ -1,0 +1,1811 @@
+/*
+	Html2PDF (ADVPL/TLPP) - conversor de HTML e CSS para PDF 100% em ADVPL/TLPP, sem navegador.
+	Copyright (c) 2026 Julio | juliocbarros339@gmail.com
+	Licenca: MIT com Commons Clause (veja o arquivo LICENSE): uso livre, proibido vender.
+*/
+#include "tlpp-core.th"
+#include "TOTVS.CH"
+#include "jc.h2p.ch"
+
+namespace jc.h2p
+
+/*
+	BIBLIOTECA DE CSS (jc.h2p): valores, cores, comprimentos (inclui calc), seletores e folhas de estilo.
+
+	Comprimentos calculados sao numeros em pontos (pt). Valor com porcentagem vira o texto "p:<pt>:<pct>" (soma de uma
+	parte fixa em pt com uma porcentagem da base), resolvido no layout por Util:Res(xValor, nBase).
+	Cor: numero BGR (R + G*256 + B*65536); -1 = transparente; -2 = currentcolor.
+*/
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Util
+Funcoes de valor de CSS usadas pela cascata e pelo layout.
+@author Julio | juliocbarros339@gmail.com
+@since 25/11/2026
+/*/
+Class Util
+
+	Public Data oCache As Object
+
+	Public Method New() Constructor
+	Public Method Spl( cTxt, cSep ) As Array
+	Public Method Tok( cTxt ) As Array
+	Public Method Col( cV )
+	Public Method Dim( cV, aCtx )
+	Public Method Res( xV, nBase ) As Numeric
+	Public Method Sl1( cSel )
+	Public Method Dcl( cBloco ) As Array
+	Public Method Pp( cP )
+	Public Method Pr( cS, nOpen ) As Numeric
+
+EndClass
+
+Method New() Class Util
+
+	::oCache := Nil
+
+Return Self
+
+Method Spl( cTxt, cSep ) Class Util
+Return JcHtmCSpl(cTxt, cSep)
+
+Method Tok( cTxt ) Class Util
+Return JcHtmCTok(cTxt)
+
+Method Col( cV ) Class Util
+
+	Local cK := "c|" + cV
+	Local xR := Nil
+
+	If ValType(::oCache) == "U"
+		::oCache := JsonObject():New()
+	EndIf
+	If ::oCache:hasProperty(cK)
+		xR := ::oCache[cK]
+		If ValType(xR) == "C" .And. xR == "~"
+			Return Nil
+		EndIf
+		Return xR
+	EndIf
+	xR := JcHtmCCol(cV)
+	If ValType(xR) == "U"
+		::oCache[cK] := "~"
+	Else
+		::oCache[cK] := xR
+	EndIf
+
+Return xR
+
+Method Dim( cV, aCtx ) Class Util
+
+	Local cK := ""
+	Local xR := Nil
+	Local cL := Lower(cV)
+
+	If "em" $ cL .Or. "ex" $ cL .Or. "ch" $ cL .Or. "vw" $ cL .Or. "vh" $ cL .Or. "vm" $ cL .Or. "(" $ cL
+		Return JcHtmCDim(cV, aCtx)
+	EndIf
+	cK := "d|" + cV
+	If ValType(::oCache) == "U"
+		::oCache := JsonObject():New()
+	EndIf
+	If ::oCache:hasProperty(cK)
+		xR := ::oCache[cK]
+		If ValType(xR) == "C" .And. xR == "~"
+			Return Nil
+		EndIf
+		Return xR
+	EndIf
+	xR := JcHtmCDim(cV, aCtx)
+	If ValType(xR) == "U"
+		::oCache[cK] := "~"
+	Else
+		::oCache[cK] := xR
+	EndIf
+
+Return xR
+
+Method Sl1( cSel ) Class Util
+Return JcHtmCSl1(cSel)
+
+Method Dcl( cBloco ) Class Util
+Return JcHtmCDcl(cBloco)
+
+Method Pp( cP ) Class Util
+Return JcHtmCPp(cP)
+
+Method Pr( cS, nOpen ) Class Util
+Return JcHtmCPr(cS, nOpen)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Res
+Resolve um comprimento calculado (numero ou "p:<pt>:<pct>") contra a base em pt. Outro valor devolve 0.
+/*/
+Method Res( xV, nBase ) Class Util
+
+	Local nP := 0
+	Local nA := 0
+	Local nB := 0
+	Local cK := ""
+	Local aP := Nil
+
+	If ValType(xV) == "N"
+		Return xV
+	EndIf
+	If ValType(xV) == "C" .And. Left(xV, 4) == "p:F:"
+		Return JcHtmCRf(Self, xV, nBase)
+	EndIf
+	If ValType(xV) == "C" .And. Left(xV, 2) == "p:"
+		// as partes fixa e percentual de "p:A:B" sao lidas uma so vez por texto
+		If ValType(::oCache) == "U"
+			::oCache := JsonObject():New()
+		EndIf
+		cK := "r|" + xV
+		If ::oCache:hasProperty(cK)
+			aP := ::oCache[cK]
+			Return aP[1] + ((aP[2] * nBase) / 100)
+		EndIf
+		nP := At(":", xV, 3)
+		If nP > 0
+			nA := Val(SubStr(xV, 3, nP - 3))
+			nB := Val(SubStr(xV, nP + 1))
+			::oCache[cK] := {nA, nB}
+			Return nA + ((nB * nBase) / 100)
+		EndIf
+	EndIf
+
+Return 0
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCTr
+Remove espacos, tabs, CR e LF das duas pontas (o AllTrim do ADVPL so remove espacos).
+/*/
+Static Function JcHtmCTr(cS)
+
+	Local nI := 1
+	Local nF := Len(cS)
+	Local cC := ""
+
+	While nI <= nF
+		cC := SubStr(cS, nI, 1)
+		If cC == " " .Or. cC == Chr(9) .Or. cC == Chr(10) .Or. cC == Chr(13)
+			nI++
+		Else
+			Exit
+		EndIf
+	EndDo
+	While nF >= nI
+		cC := SubStr(cS, nF, 1)
+		If cC == " " .Or. cC == Chr(9) .Or. cC == Chr(10) .Or. cC == Chr(13)
+			nF--
+		Else
+			Exit
+		EndIf
+	EndDo
+
+Return SubStr(cS, nI, (nF - nI) + 1)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCWs
+O caractere e espaco, tab, LF ou CR?
+/*/
+Static Function JcHtmCWs(cC)
+Return (cC == " " .Or. cC == Chr(9) .Or. cC == Chr(10) .Or. cC == Chr(13))
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCSpl
+Divide por um separador de um caractere, ignorando separadores dentro de (), [] e aspas.
+/*/
+Static Function JcHtmCSpl(cTxt, cSep)
+
+	Local aOut := {}
+	Local nI   := 1
+	Local nL   := Len(cTxt)
+	Local nD   := 0
+	Local cQ   := ""
+	Local cC   := ""
+	Local cAcc := ""
+
+	While nI <= nL
+		cC := SubStr(cTxt, nI, 1)
+		If Len(cQ) > 0
+			cAcc += cC
+			If cC == cQ
+				cQ := ""
+			EndIf
+		ElseIf cC == '"' .Or. cC == "'"
+			cQ := cC
+			cAcc += cC
+		ElseIf cC == "(" .Or. cC == "["
+			nD++
+			cAcc += cC
+		ElseIf cC == ")" .Or. cC == "]"
+			nD := Max(nD - 1, 0)
+			cAcc += cC
+		ElseIf cC == cSep .And. nD == 0
+			cAcc := JcHtmCTr(cAcc)
+			If Len(cAcc) > 0
+				AAdd(aOut, cAcc)
+			EndIf
+			cAcc := ""
+		Else
+			cAcc += cC
+		EndIf
+		nI++
+	EndDo
+	cAcc := JcHtmCTr(cAcc)
+	If Len(cAcc) > 0
+		AAdd(aOut, cAcc)
+	EndIf
+
+Return aOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCTok
+Divide por espacos em branco, ignorando espacos dentro de () e aspas.
+/*/
+Static Function JcHtmCTok(cTxt)
+
+	Local aOut := {}
+	Local nI   := 1
+	Local nL   := Len(cTxt)
+	Local nD   := 0
+	Local cQ   := ""
+	Local cC   := ""
+	Local cAcc := ""
+
+	While nI <= nL
+		cC := SubStr(cTxt, nI, 1)
+		If Len(cQ) > 0
+			cAcc += cC
+			If cC == cQ
+				cQ := ""
+			EndIf
+		ElseIf cC == '"' .Or. cC == "'"
+			cQ := cC
+			cAcc += cC
+		ElseIf cC == "("
+			nD++
+			cAcc += cC
+		ElseIf cC == ")"
+			nD := Max(nD - 1, 0)
+			cAcc += cC
+		ElseIf JcHtmCWs(cC) .And. nD == 0
+			If Len(cAcc) > 0
+				AAdd(aOut, cAcc)
+			EndIf
+			cAcc := ""
+		Else
+			cAcc += cC
+		EndIf
+		nI++
+	EndDo
+	If Len(cAcc) > 0
+		AAdd(aOut, cAcc)
+	EndIf
+
+Return aOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCHx
+Valor de um texto hexadecimal.
+/*/
+Static Function JcHtmCHx(cHex)
+
+	Local nV := 0
+	Local nI := 0
+	Local nD := 0
+
+	For nI := 1 To Len(cHex)
+		nD := At(Upper(SubStr(cHex, nI, 1)), "0123456789ABCDEF")
+		If nD == 0
+			Return 0
+		EndIf
+		nV := (nV * 16) + (nD - 1)
+	Next nI
+
+Return nV
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCCh
+Canal de cor de rgb(): numero 0-255 ou porcentagem.
+/*/
+Static Function JcHtmCCh(cS)
+
+	Local nV := 0
+
+	If Right(cS, 1) == "%"
+		nV := Round(Val(cS) * 2.55, 0)
+	Else
+		nV := Round(Val(cS), 0)
+	EndIf
+
+Return Min(Max(nV, 0), 255)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCCol
+Cor CSS para numero BGR. Nil se invalida; -1 transparente; -2 currentcolor.
+/*/
+Static Function JcHtmCCol(cV)
+
+	Local cX   := Lower(JcHtmCTr(cV))
+	Local nR   := 0
+	Local nG   := 0
+	Local nB   := 0
+	Local nA   := 255
+	Local nP   := 0
+	Local nQ   := 0
+	Local cH   := ""
+	Local cT   := ""
+	Local aA   := {}
+	Local nHue := 0
+	Local nSat := 0
+	Local nLig := 0
+	Local nC   := 0
+	Local nX   := 0
+	Local nM   := 0
+	Local nHh  := 0
+	Local cTab := ";black=000000;white=FFFFFF;red=FF0000;green=008000;blue=0000FF;yellow=FFFF00;orange=FFA500" + ;
+		";gray=808080;grey=808080;silver=C0C0C0;maroon=800000;navy=000080;purple=800080;teal=008080" + ;
+		";lime=00FF00;aqua=00FFFF;cyan=00FFFF;fuchsia=FF00FF;magenta=FF00FF;olive=808000;lightgray=" + ;
+		"D3D3D3;lightgrey=D3D3D3;darkgray=A9A9A9;darkgrey=A9A9A9;whitesmoke=F5F5F5;gainsboro=DCDCDC" + ;
+		";brown=A52A2A;pink=FFC0CB;gold=FFD700;darkred=8B0000;darkgreen=006400;darkblue=00008B;ligh" + ;
+		"tblue=ADD8E6;crimson=DC143C;coral=FF7F50;orangered=FF4500;steelblue=4682B4;dimgray=696969;" + ;
+		"dimgrey=696969;lightyellow=FFFFE0;beige=F5F5DC;ivory=FFFFF0;tan=D2B48C;indigo=4B0082;viole" + ;
+		"t=EE82EE;transparent=;"
+
+	If Len(cX) == 0
+		Return Nil
+	EndIf
+	If cX == "transparent"
+		Return -1
+	EndIf
+	If cX == "currentcolor"
+		Return -2
+	EndIf
+
+	If Left(cX, 1) == "#"
+		cH := SubStr(cX, 2)
+		If Len(cH) == 3 .Or. Len(cH) == 4
+			nR := JcHtmCHx(SubStr(cH, 1, 1) + SubStr(cH, 1, 1))
+			nG := JcHtmCHx(SubStr(cH, 2, 1) + SubStr(cH, 2, 1))
+			nB := JcHtmCHx(SubStr(cH, 3, 1) + SubStr(cH, 3, 1))
+			If Len(cH) == 4
+				nA := JcHtmCHx(SubStr(cH, 4, 1) + SubStr(cH, 4, 1))
+			EndIf
+		ElseIf Len(cH) == 6 .Or. Len(cH) == 8
+			nR := JcHtmCHx(SubStr(cH, 1, 2))
+			nG := JcHtmCHx(SubStr(cH, 3, 2))
+			nB := JcHtmCHx(SubStr(cH, 5, 2))
+			If Len(cH) == 8
+				nA := JcHtmCHx(SubStr(cH, 7, 2))
+			EndIf
+		Else
+			Return Nil
+		EndIf
+		If nA == 0
+			Return -1
+		EndIf
+		Return nR + (nG * 256) + (nB * 65536) + JcHtmCAl(nA / 255)
+	EndIf
+
+	If Left(cX, 4) == "rgb(" .Or. Left(cX, 5) == "rgba("
+		nP := At("(", cX)
+		nQ := At(")", cX)
+		If nQ == 0
+			Return Nil
+		EndIf
+		cT := StrTran(StrTran(SubStr(cX, nP + 1, nQ - nP - 1), ",", " "), "/", " ")
+		aA := JcHtmCTok(cT)
+		If Len(aA) < 3
+			Return Nil
+		EndIf
+		nR := JcHtmCCh(aA[1])
+		nG := JcHtmCCh(aA[2])
+		nB := JcHtmCCh(aA[3])
+		nA := 1
+		If Len(aA) >= 4
+			If Right(aA[4], 1) == "%"
+				nA := Val(aA[4]) / 100
+			Else
+				nA := Val(aA[4])
+			EndIf
+			If nA == 0
+				Return -1
+			EndIf
+		EndIf
+		Return nR + (nG * 256) + (nB * 65536) + JcHtmCAl(nA)
+	EndIf
+
+	If Left(cX, 4) == "hsl(" .Or. Left(cX, 5) == "hsla("
+		nP := At("(", cX)
+		nQ := At(")", cX)
+		If nQ == 0
+			Return Nil
+		EndIf
+		cT := StrTran(StrTran(SubStr(cX, nP + 1, nQ - nP - 1), ",", " "), "/", " ")
+		aA := JcHtmCTok(cT)
+		If Len(aA) < 3
+			Return Nil
+		EndIf
+		nHue := Val(aA[1])
+		nSat := Val(aA[2]) / 100
+		nLig := Val(aA[3]) / 100
+		nC   := (1 - Abs((2 * nLig) - 1)) * nSat
+		nHh  := Mod(Mod(nHue, 360) + 360, 360) / 60
+		nX   := nC * (1 - Abs(Mod(nHh, 2) - 1))
+		nM   := nLig - (nC / 2)
+		Do Case
+		Case nHh < 1
+			nR := nC
+			nG := nX
+			nB := 0
+		Case nHh < 2
+			nR := nX
+			nG := nC
+			nB := 0
+		Case nHh < 3
+			nR := 0
+			nG := nC
+			nB := nX
+		Case nHh < 4
+			nR := 0
+			nG := nX
+			nB := nC
+		Case nHh < 5
+			nR := nX
+			nG := 0
+			nB := nC
+		OtherWise
+			nR := nC
+			nG := 0
+			nB := nX
+		EndCase
+		nR := Round((nR + nM) * 255, 0)
+		nG := Round((nG + nM) * 255, 0)
+		nB := Round((nB + nM) * 255, 0)
+		nA := 1
+		If Len(aA) >= 4
+			If Right(aA[4], 1) == "%"
+				nA := Val(aA[4]) / 100
+			Else
+				nA := Val(aA[4])
+			EndIf
+			If nA == 0
+				Return -1
+			EndIf
+		EndIf
+		Return nR + (nG * 256) + (nB * 65536) + JcHtmCAl(nA)
+	EndIf
+
+	nP := At(";" + cX + "=", cTab)
+	If nP > 0
+		cH := SubStr(cTab, nP + Len(cX) + 2, 6)
+		If Len(cH) == 6 .And. .Not. (Right(cH, 1) == ";")
+			nR := JcHtmCHx(SubStr(cH, 1, 2))
+			nG := JcHtmCHx(SubStr(cH, 3, 2))
+			nB := JcHtmCHx(SubStr(cH, 5, 2))
+			Return nR + (nG * 256) + (nB * 65536)
+		EndIf
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCAl
+Transparencia embutida na cor: 0 = opaca; senao k * 16777216, com k = 1 a 99 (opacidade em %).
+Quem desenha separa: cor = n mod 16777216; opacidade = int(n / 16777216) / 100 (0 = 100%).
+/*/
+Static Function JcHtmCAl(nAlfa)
+
+	Local nK := 0
+
+	If nAlfa >= 0.995
+		Return 0
+	EndIf
+	nK := Max(1, Min(99, Round(nAlfa * 100, 0)))
+
+Return nK * 16777216
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCNs
+Numero para texto com 4 decimais (sem espacos).
+/*/
+Static Function JcHtmCNs(nV)
+Return JcHtmCTr(Str(nV, 16, 4))
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCPp
+Separa "p:<pt>:<pct>" em {pt, pct}. Nil se nao for esse formato.
+/*/
+Static Function JcHtmCPp(cP)
+
+	Local nP := 0
+
+	If .Not. (ValType(cP) == "C") .Or. .Not. (Left(cP, 2) == "p:")
+		Return Nil
+	EndIf
+	nP := At(":", cP, 3)
+	If nP == 0
+		Return Nil
+	EndIf
+
+Return {Val(SubStr(cP, 3, nP - 3)), Val(SubStr(cP, nP + 1))}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCDim
+Comprimento CSS (numero+unidade, porcentagem ou calc()) em pt. aCtx = {tamanho da fonte, fonte raiz, vw, vh} em pt.
+Devolve numero (pt), texto "p:<pt>:<pct>" (se tiver porcentagem) ou Nil se nao for comprimento.
+/*/
+Static Function JcHtmCDim(cV, aCtx)
+
+	Local cX := Lower(JcHtmCTr(cV))
+	Local nI := 1
+	Local nL := Len(cX)
+	Local cN := ""
+	Local cU := ""
+	Local cC := ""
+	Local nN := 0
+	Local aR := {}
+
+	If nL == 0
+		Return Nil
+	EndIf
+	If Left(cX, 5) == "calc(" .And. Right(cX, 1) == ")"
+		aR := JcHtmCClc(SubStr(cX, 6, nL - 6), aCtx)
+		If .Not. (ValType(aR) == "A")
+			Return Nil
+		EndIf
+		If aR[2] == 0
+			Return aR[1]
+		EndIf
+		Return "p:" + JcHtmCNs(aR[1]) + ":" + JcHtmCNs(aR[2])
+	EndIf
+
+	If (Left(cX, 4) == "min(" .Or. Left(cX, 4) == "max(" .Or. Left(cX, 6) == "clamp(") .And. Right(cX, 1) == ")"
+		Return JcHtmCFn(cX, aCtx)
+	EndIf
+
+	While nI <= nL
+		cC := SubStr(cX, nI, 1)
+		If cC $ "+-.0123456789"
+			cN += cC
+			nI++
+		Else
+			Exit
+		EndIf
+	EndDo
+	If Len(cN) == 0 .Or. cN == "+" .Or. cN == "-" .Or. cN == "."
+		Return Nil
+	EndIf
+	cU := SubStr(cX, nI)
+	nN := Val(cN)
+
+	Do Case
+	Case cU == ""
+		If nN == 0
+			Return 0
+		EndIf
+		Return Nil
+	Case cU == "px"
+		Return nN * 0.75
+	Case cU == "pt"
+		Return nN
+	Case cU == "mm"
+		Return nN * 2.834646
+	Case cU == "cm"
+		Return nN * 28.34646
+	Case cU == "in"
+		Return nN * 72
+	Case cU == "pc"
+		Return nN * 12
+	Case cU == "q"
+		Return nN * 0.7086614
+	Case cU == "em"
+		Return nN * aCtx[1]
+	Case cU == "rem"
+		Return nN * aCtx[2]
+	Case cU == "ex" .Or. cU == "ch"
+		Return nN * aCtx[1] * 0.5
+	Case cU == "vw"
+		Return (nN * aCtx[3]) / 100
+	Case cU == "vh"
+		Return (nN * aCtx[4]) / 100
+	Case cU == "vmin"
+		Return (nN * Min(aCtx[3], aCtx[4])) / 100
+	Case cU == "vmax"
+		Return (nN * Max(aCtx[3], aCtx[4])) / 100
+	Case cU == "%"
+		Return "p:0:" + JcHtmCNs(nN)
+	EndCase
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCFa
+Calcula min/max/clamp sobre um vetor de numeros.
+/*/
+Static Function JcHtmCFa(cFn, aN)
+
+	Local nI := 0
+	Local nR := 0
+
+	If Len(aN) == 0
+		Return 0
+	EndIf
+	If cFn == "clamp"
+		If Len(aN) < 3
+			Return aN[1]
+		EndIf
+		Return Max(aN[1], Min(aN[2], aN[3]))
+	EndIf
+	nR := aN[1]
+	For nI := 2 To Len(aN)
+		If cFn == "min"
+			nR := Min(nR, aN[nI])
+		Else
+			nR := Max(nR, aN[nI])
+		EndIf
+	Next nI
+
+Return nR
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCFn
+min(), max() e clamp(): numero (pt) se todos os argumentos forem numeros; senao texto "p:F:<fn>:<arg>|<arg>" para resolver
+no layout (Res), quando a base da porcentagem for conhecida.
+/*/
+Static Function JcHtmCFn(cX, aCtx)
+
+	Local nP    := At("(", cX)
+	Local cFn   := Left(cX, nP - 1)
+	Local cIn   := SubStr(cX, nP + 1, Len(cX) - nP - 1)
+	Local aArg  := {}
+	Local nDp   := 0
+	Local cAcc  := ""
+	Local nI    := 0
+	Local cC    := ""
+	Local aVal  := {}
+	Local xD    := Nil
+	Local lNum  := .T.
+	Local cOut  := ""
+
+	For nI := 1 To Len(cIn)
+		cC := SubStr(cIn, nI, 1)
+		If cC == "("
+			nDp++
+		ElseIf cC == ")"
+			nDp--
+		EndIf
+		If cC == "," .And. nDp == 0
+			AAdd(aArg, cAcc)
+			cAcc := ""
+		Else
+			cAcc += cC
+		EndIf
+	Next nI
+	AAdd(aArg, cAcc)
+	For nI := 1 To Len(aArg)
+		xD := JcHtmCDim(aArg[nI], aCtx)
+		If ValType(xD) == "U"
+			Return Nil
+		EndIf
+		If .Not. (ValType(xD) == "N")
+			lNum := .F.
+		EndIf
+		AAdd(aVal, xD)
+	Next nI
+	If lNum
+		Return JcHtmCFa(cFn, aVal)
+	EndIf
+	cOut := "p:F:" + cFn + ":"
+	For nI := 1 To Len(aVal)
+		If nI > 1
+			cOut += "|"
+		EndIf
+		If ValType(aVal[nI]) == "N"
+			cOut += JcHtmCNs(aVal[nI])
+		Else
+			cOut += aVal[nI]
+		EndIf
+	Next nI
+
+Return cOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCRf
+Resolve "p:F:<fn>:<arg>|<arg>" contra a base nBase (pt).
+/*/
+Static Function JcHtmCRf(oU, cV, nBase)
+
+	Local cRest := SubStr(cV, 5)
+	Local nP    := At(":", cRest)
+	Local cFn   := Left(cRest, nP - 1)
+	Local cArgs := SubStr(cRest, nP + 1)
+	Local aN    := {}
+	Local cAcc  := ""
+	Local nI    := 0
+	Local cC    := ""
+
+	For nI := 1 To Len(cArgs)
+		cC := SubStr(cArgs, nI, 1)
+		If cC == "|"
+			AAdd(aN, JcHtmCRa(oU, cAcc, nBase))
+			cAcc := ""
+		Else
+			cAcc += cC
+		EndIf
+	Next nI
+	AAdd(aN, JcHtmCRa(oU, cAcc, nBase))
+
+Return JcHtmCFa(cFn, aN)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCRa
+Resolve um argumento (numero em texto ou "p:...").
+/*/
+Static Function JcHtmCRa(oU, cA, nBase)
+
+	If Left(cA, 2) == "p:"
+		Return oU:Res(cA, nBase)
+	EndIf
+
+Return Val(cA)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCTkC
+Divide a expressao de calc() em operandos, operadores (+ - * /) e parenteses.
+/*/
+Static Function JcHtmCTkC(cE)
+
+	Local aT   := {}
+	Local cAcc := ""
+	Local nI   := 1
+	Local nL   := Len(cE)
+	Local cC   := ""
+
+	While nI <= nL
+		cC := SubStr(cE, nI, 1)
+		If JcHtmCWs(cC)
+			If Len(cAcc) > 0
+				AAdd(aT, cAcc)
+				cAcc := ""
+			EndIf
+		ElseIf cC == "(" .Or. cC == ")" .Or. cC == "*" .Or. cC == "/"
+			If Len(cAcc) > 0
+				AAdd(aT, cAcc)
+				cAcc := ""
+			EndIf
+			AAdd(aT, cC)
+		ElseIf (cC == "+" .Or. cC == "-") .And. Len(cAcc) == 0 .And. JcHtmCWs(SubStr(cE, nI + 1, 1))
+			AAdd(aT, cC)
+		Else
+			cAcc += cC
+		EndIf
+		nI++
+	EndDo
+	If Len(cAcc) > 0
+		AAdd(aT, cAcc)
+	EndIf
+
+Return aT
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCClc
+Avalia o miolo de um calc(). Devolve {pt, pct} ou Nil se a expressao for invalida.
+/*/
+Static Function JcHtmCClc(cE, aCtx)
+
+	Local aEs := {JcHtmCTkC(cE), 1, aCtx, .F.}
+	Local aV := JcHtmCExp(aEs)
+
+	If aEs[4] .Or. aEs[2] <= Len(aEs[1])
+		Return Nil
+	EndIf
+
+Return {aV[1], aV[2]}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCExp
+expr := termo (("+"|"-") termo)*   -- valores {pt, pct, ehNumeroPuro}.
+/*/
+Static Function JcHtmCExp(aEs)
+
+	Local aV  := JcHtmCTrm(aEs)
+	Local aW  := {}
+	Local cOp := ""
+
+	While aEs[2] <= Len(aEs[1])
+		cOp := aEs[1][aEs[2]]
+		If .Not. (cOp == "+") .And. .Not. (cOp == "-")
+			Exit
+		EndIf
+		aEs[2]++
+		aW := JcHtmCTrm(aEs)
+		If cOp == "+"
+			aV := {aV[1] + aW[1], aV[2] + aW[2], aV[3] .And. aW[3]}
+		Else
+			aV := {aV[1] - aW[1], aV[2] - aW[2], aV[3] .And. aW[3]}
+		EndIf
+	EndDo
+
+Return aV
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCTrm
+termo := fator (("*"|"/") fator)*
+/*/
+Static Function JcHtmCTrm(aEs)
+
+	Local aV  := JcHtmCFac(aEs)
+	Local aW  := {}
+	Local cOp := ""
+
+	While aEs[2] <= Len(aEs[1])
+		cOp := aEs[1][aEs[2]]
+		If .Not. (cOp == "*") .And. .Not. (cOp == "/")
+			Exit
+		EndIf
+		aEs[2]++
+		aW := JcHtmCFac(aEs)
+		If cOp == "*"
+			If aV[3]
+				aV := {aV[1] * aW[1], aV[1] * aW[2], aW[3]}
+			ElseIf aW[3]
+				aV := {aV[1] * aW[1], aV[2] * aW[1], .F.}
+			Else
+				aEs[4] := .T.
+			EndIf
+		Else
+			If aW[3] .And. .Not. (aW[1] == 0)
+				aV := {aV[1] / aW[1], aV[2] / aW[1], aV[3]}
+			Else
+				aEs[4] := .T.
+			EndIf
+		EndIf
+	EndDo
+
+Return aV
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCFac
+fator := "(" expr ")" | numero | comprimento
+/*/
+Static Function JcHtmCFac(aEs)
+
+	Local cT   := ""
+	Local aV   := {}
+	Local aP   := Nil
+	Local xD   := Nil
+	Local nI   := 0
+	Local lNum := .T.
+
+	If aEs[2] > Len(aEs[1])
+		aEs[4] := .T.
+		Return {0, 0, .F.}
+	EndIf
+	cT := aEs[1][aEs[2]]
+	aEs[2]++
+
+	If cT == "("
+		aV := JcHtmCExp(aEs)
+		If aEs[2] <= Len(aEs[1]) .And. aEs[1][aEs[2]] == ")"
+			aEs[2]++
+		Else
+			aEs[4] := .T.
+		EndIf
+		Return aV
+	EndIf
+
+	For nI := 1 To Len(cT)
+		If .Not. (SubStr(cT, nI, 1) $ "+-.0123456789")
+			lNum := .F.
+			Exit
+		EndIf
+	Next nI
+	If lNum
+		Return {Val(cT), 0, .T.}
+	EndIf
+
+	xD := JcHtmCDim(cT, aEs[3])
+	If ValType(xD) == "N"
+		Return {xD, 0, .F.}
+	EndIf
+	If ValType(xD) == "C"
+		aP := JcHtmCPp(xD)
+		If ValType(aP) == "A"
+			Return {aP[1], aP[2], .F.}
+		EndIf
+	EndIf
+	aEs[4] := .T.
+
+Return {0, 0, .F.}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCNoCm
+Remove os comentarios de bloco do CSS.
+/*/
+Static Function JcHtmCNoCm(cT)
+
+	Local cAb  := Chr(47) + Chr(42)
+	Local cFc  := Chr(42) + Chr(47)
+	Local cOut := ""
+	Local nPos := 1
+	Local nA   := At(cAb, cT)
+	Local nB   := 0
+
+	If nA == 0
+		Return cT
+	EndIf
+	While nA > 0
+		cOut += SubStr(cT, nPos, nA - nPos)
+		nB := At(cFc, cT, nA + 2)
+		If nB == 0
+			nPos := Len(cT) + 1
+			Exit
+		EndIf
+		nPos := nB + 2
+		nA := At(cAb, cT, nPos)
+	EndDo
+	cOut += SubStr(cT, nPos)
+
+Return cOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCFnd
+Primeira posicao, a partir de nFrom, de um caractere de cSet fora de parenteses e aspas. 0 se nao houver.
+/*/
+Static Function JcHtmCFnd(cS, cSet, nFrom)
+
+	Local nI := nFrom
+	Local nL := Len(cS)
+	Local nD := 0
+	Local cQ := ""
+	Local cC := ""
+
+	While nI <= nL
+		cC := SubStr(cS, nI, 1)
+		If Len(cQ) > 0
+			If cC == cQ
+				cQ := ""
+			EndIf
+		ElseIf cC == '"' .Or. cC == "'"
+			cQ := cC
+		ElseIf cC == "("
+			nD++
+		ElseIf cC == ")"
+			nD := Max(nD - 1, 0)
+		ElseIf nD == 0 .And. cC $ cSet
+			Return nI
+		EndIf
+		nI++
+	EndDo
+
+Return 0
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCMch
+Posicao da "}" que fecha a "{" em nOpen (conta chaves aninhadas). 0 se nao achar.
+/*/
+Static Function JcHtmCMch(cS, nOpen)
+
+	Local nI := nOpen
+	Local nL := Len(cS)
+	Local nD := 0
+	Local cC := ""
+
+	While nI <= nL
+		cC := SubStr(cS, nI, 1)
+		If cC == "{"
+			nD++
+		ElseIf cC == "}"
+			nD--
+			If nD == 0
+				Return nI
+			EndIf
+		EndIf
+		nI++
+	EndDo
+
+Return 0
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCPr
+Posicao do ")" que fecha o "(" em nOpen. 0 se nao achar.
+/*/
+Static Function JcHtmCPr(cS, nOpen)
+
+	Local nI := nOpen
+	Local nL := Len(cS)
+	Local nD := 0
+	Local cC := ""
+
+	While nI <= nL
+		cC := SubStr(cS, nI, 1)
+		If cC == "("
+			nD++
+		ElseIf cC == ")"
+			nD--
+			If nD == 0
+				Return nI
+			EndIf
+		EndIf
+		nI++
+	EndDo
+
+Return 0
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCDcl
+Declaracoes de um bloco CSS: array de {propriedade, valor, importante}.
+/*/
+Static Function JcHtmCDcl(cBloco)
+
+	Local aPcs := JcHtmCSpl(cBloco, ";")
+	Local aOut := {}
+	Local nI   := 0
+	Local nP   := 0
+	Local nB   := 0
+	Local cPro := ""
+	Local cVal := ""
+	Local lImp := .F.
+
+	For nI := 1 To Len(aPcs)
+		nP := At(":", aPcs[nI])
+		If nP > 1
+			cPro := JcHtmCTr(Left(aPcs[nI], nP - 1))
+			If .Not. (Left(cPro, 2) == "--")
+				cPro := Lower(cPro)
+			EndIf
+			cVal := JcHtmCTr(SubStr(aPcs[nI], nP + 1))
+			lImp := .F.
+			nB := RAt("!", cVal)
+			If nB > 0 .And. Lower(JcHtmCTr(SubStr(cVal, nB + 1))) == "important"
+				lImp := .T.
+				cVal := JcHtmCTr(Left(cVal, nB - 1))
+			EndIf
+			If Len(cPro) > 0 .And. Len(cVal) > 0
+				AAdd(aOut, {cPro, cVal, lImp})
+			EndIf
+		EndIf
+	Next nI
+
+Return aOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCIdc
+O caractere pode fazer parte de um identificador CSS (letra, digito, - _ ou acima de 127)?
+/*/
+Static Function JcHtmCIdc(cC)
+
+	If Len(cC) == 0
+		Return .F.
+	EndIf
+
+Return ((Upper(cC) >= "A" .And. Upper(cC) <= "Z") .Or. (cC >= "0" .And. cC <= "9") .Or. cC == "-" .Or. cC == "_" .Or. Asc(cC) > 127)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCId
+Le um identificador a partir de nI e avanca nI.
+/*/
+Static Function JcHtmCId(cS, nI)
+
+	Local cOut := ""
+	Local nL   := Len(cS)
+
+	While nI <= nL .And. JcHtmCIdc(SubStr(cS, nI, 1))
+		cOut += SubStr(cS, nI, 1)
+		nI++
+	EndDo
+
+Return cOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCAt
+Seletor de atributo [nome op valor] para {nome, operador, valor}.
+/*/
+Static Function JcHtmCAt(cA)
+
+	Local nP   := At("=", cA)
+	Local cNm  := ""
+	Local cOp  := ""
+	Local cVl  := ""
+	Local cPre := ""
+
+	If nP == 0
+		Return {Lower(JcHtmCTr(cA)), "", ""}
+	EndIf
+	cOp  := "="
+	cPre := SubStr(cA, nP - 1, 1)
+	If nP > 1 .And. cPre $ "~^$*|"
+		cOp := cPre + "="
+		cNm := Lower(JcHtmCTr(Left(cA, nP - 2)))
+	Else
+		cNm := Lower(JcHtmCTr(Left(cA, nP - 1)))
+	EndIf
+	cVl := JcHtmCTr(SubStr(cA, nP + 1))
+	If Right(cVl, 2) == " i" .Or. Right(cVl, 2) == " I"
+		cVl := JcHtmCTr(Left(cVl, Len(cVl) - 2))
+	EndIf
+	If Len(cVl) >= 2 .And. (Left(cVl, 1) == '"' .Or. Left(cVl, 1) == "'")
+		cVl := SubStr(cVl, 2, Len(cVl) - 2)
+	EndIf
+
+Return {cNm, cOp, cVl}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCSl1
+Interpreta um seletor (sem virgulas) em {aCompostos, nEspecificidade}. Nil se invalido.
+Composto: {combinador, tag, id, classes, atributos, pseudos}; combinador " ", ">", "+", "~" ou "" (primeiro).
+/*/
+Static Function JcHtmCSl1(cSel)
+
+	Local aComp := {}
+	Local aC    := {}
+	Local nI    := 1
+	Local nL    := 0
+	Local nIni  := 0
+	Local nFim  := 0
+	Local cComb := ""
+	Local cC    := ""
+	Local cNm   := ""
+	Local cArg  := ""
+	Local lSp   := .F.
+	Local nSpI  := 0
+	Local nSpC  := 0
+	Local nSpT  := 0
+	Local cKc   := ""
+
+	cSel := JcHtmCTr(cSel)
+	nL   := Len(cSel)
+
+	While nI <= nL
+		lSp := .F.
+		While nI <= nL .And. JcHtmCWs(SubStr(cSel, nI, 1))
+			lSp := .T.
+			nI++
+		EndDo
+		If nI > nL
+			Exit
+		EndIf
+		cC := SubStr(cSel, nI, 1)
+		If cC == ">" .Or. cC == "+" .Or. cC == "~"
+			cComb := cC
+			nI++
+			Loop
+		EndIf
+		If lSp .And. Len(aComp) > 0 .And. Len(cComb) == 0
+			cComb := " "
+		EndIf
+		aC   := {cComb, "", "", {}, {}, {}}
+		cComb := ""
+		nIni := nI
+		While nI <= nL
+			cC := SubStr(cSel, nI, 1)
+			If cC == "*"
+				aC[CP_TAG] := "*"
+				nI++
+			ElseIf cC == "."
+				nI++
+				AAdd(aC[CP_CLS], JcHtmCId(cSel, @nI))
+				nSpC++
+			ElseIf cC == "#"
+				nI++
+				aC[CP_ID] := JcHtmCId(cSel, @nI)
+				nSpI++
+			ElseIf cC == "["
+				nFim := At("]", cSel, nI)
+				If nFim == 0
+					Return Nil
+				EndIf
+				AAdd(aC[CP_ATT], JcHtmCAt(SubStr(cSel, nI + 1, nFim - nI - 1)))
+				nI := nFim + 1
+				nSpC++
+			ElseIf cC == ":"
+				nI++
+				If SubStr(cSel, nI, 1) == ":"
+					nI++
+					cNm := JcHtmCId(cSel, @nI)
+					AAdd(aC[CP_PSE], {"::" + Lower(cNm), ""})
+					nSpT++
+				Else
+					cNm  := Lower(JcHtmCId(cSel, @nI))
+					cArg := ""
+					If SubStr(cSel, nI, 1) == "("
+						nFim := JcHtmCPr(cSel, nI)
+						If nFim == 0
+							Return Nil
+						EndIf
+						cArg := SubStr(cSel, nI + 1, nFim - nI - 1)
+						nI   := nFim + 1
+					EndIf
+					AAdd(aC[CP_PSE], {cNm, cArg})
+					If .Not. (cNm == "where")
+						nSpC++
+					EndIf
+				EndIf
+			ElseIf JcHtmCIdc(cC)
+				aC[CP_TAG] := Lower(JcHtmCId(cSel, @nI))
+				nSpT++
+			Else
+				Exit
+			EndIf
+		EndDo
+		If nI == nIni
+			Return Nil
+		EndIf
+		AAdd(aComp, aC)
+	EndDo
+	If Len(aComp) == 0
+		Return Nil
+	EndIf
+
+aC := aComp[Len(aComp)]
+	cKc := ""
+	If Len(aC[CP_CLS]) > 0
+		cKc := aC[CP_CLS][1]
+	EndIf
+
+Return {aComp, (nSpI * 10000) + (nSpC * 100) + nSpT, cSel, aC[CP_TAG], cKc, aC[CP_ID]}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCSb
+Corpo de @page sem os blocos internos (caixas de margem, como @bottom-center), para nao embaralhar as declaracoes.
+/*/
+Static Function JcHtmCSb(cBody)
+
+	Local cS := cBody
+	Local nA := At("{", cS)
+	Local nB := 0
+	Local nI := 0
+
+	While nA > 0
+		nI := RAt("@", Left(cS, nA))
+		If nI == 0
+			nI := nA
+		EndIf
+		nB := At("}", cS, nA)
+		If nB == 0
+			nB := Len(cS)
+		EndIf
+		cS := Left(cS, nI - 1) + SubStr(cS, nB + 1)
+		nA := At("{", cS)
+	EndDo
+
+Return cS
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Sheet
+Folha de estilo: guarda regras ({seletores, declaracoes, ordem, origem}) e as declaracoes de @page.
+@author Julio | juliocbarros339@gmail.com
+@since 25/11/2026
+/*/
+Class Sheet
+
+	Public Data aRules As Array
+	Public Data aPage  As Array
+	Public Data aPageF As Array
+	Public Data aFaces As Array
+	Public Data nOrd   As Numeric
+	Public Data oIdx   As Object
+	Public Data aIdxU  As Array
+	Public Data nIdxN  As Numeric
+
+	Public Method New() Constructor
+	Public Method AddSheet( cText, nOri ) As Logical
+	Public Method AddRule( cHead, cBody, nOri ) As Logical
+	Public Method BuildIdx()
+	Public Method AddFace( cBody )
+
+EndClass
+
+Method New() Class Sheet
+
+	::aRules := {}
+	::aPage  := {}
+	::aPageF := {}
+	::aFaces := {}
+	::nOrd   := 0
+	::oIdx   := Nil
+	::aIdxU  := {}
+	::nIdxN  := -1
+
+Return Self
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} BuildIdx
+Indice das regras por chave do seletor (id, classe, tag ou universal) para a cascata so testar regras candidatas.
+/*/
+Method BuildIdx() Class Sheet
+
+	Local nI  := 0
+	Local nJ  := 0
+	Local aSl := {}
+	Local cK  := ""
+	Local aL  := {}
+
+	::oIdx  := JsonObject():New()
+	::aIdxU := {}
+	For nI := 1 To Len(::aRules)
+		aSl := ::aRules[nI][RL_SEL]
+		For nJ := 1 To Len(aSl)
+			If Len(aSl[nJ][6]) > 0
+				cK := "i:" + aSl[nJ][6]
+			ElseIf Len(aSl[nJ][5]) > 0
+				cK := "c:" + aSl[nJ][5]
+			ElseIf Len(aSl[nJ][4]) > 0 .And. .Not. (aSl[nJ][4] == "*")
+				cK := "t:" + aSl[nJ][4]
+			Else
+				cK := ""
+			EndIf
+			If Len(cK) == 0
+				If Len(::aIdxU) == 0 .Or. .Not. (::aIdxU[Len(::aIdxU)] == nI)
+					AAdd(::aIdxU, nI)
+				EndIf
+			Else
+				If ::oIdx:hasProperty(cK)
+					aL := ::oIdx[cK]
+				Else
+					aL := {}
+				EndIf
+				If Len(aL) == 0 .Or. .Not. (aL[Len(aL)] == nI)
+					AAdd(aL, nI)
+				EndIf
+				::oIdx[cK] := aL
+			EndIf
+		Next nJ
+	Next nI
+	::nIdxN := Len(::aRules)
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCMq
+Avalia a condicao de um @media como o Chrome ao imprimir em A4: tipo print, pagina de nW x nH pixels CSS, tema claro, sem
+cursor. Lista separada por virgula = ou. Caracteristica desconhecida = falso.
+/*/
+Static Function JcHtmCMq(cCond, nW, nH)
+
+	Local aQ := JcHtmCSpl(Lower(cCond), ",")
+	Local nI := 0
+
+	If Len(aQ) == 0
+		Return .T.
+	EndIf
+	For nI := 1 To Len(aQ)
+		If JcHtmCMq1(aQ[nI], nW, nH)
+			Return .T.
+		EndIf
+	Next nI
+
+Return .F.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCMq1
+Uma consulta de midia: [not|only] [tipo] [and (caracteristica)]...
+/*/
+Static Function JcHtmCMq1(cQ, nW, nH)
+
+	Local lNot  := .F.
+	Local lOk   := .T.
+	Local nP    := 0
+	Local nQ    := 0
+	Local cT    := ""
+	Local cF    := ""
+	Local cRest := JcHtmCTr(StrTran(StrTran(StrTran(cQ, ")and", ") and"), "and(", "and ("), Chr(9), " "))
+
+	If Left(cRest, 4) == "not "
+		lNot  := .T.
+		cRest := JcHtmCTr(SubStr(cRest, 5))
+	ElseIf Left(cRest, 5) == "only "
+		cRest := JcHtmCTr(SubStr(cRest, 6))
+	EndIf
+	// tipo de midia (antes do primeiro parentese)
+	If Len(cRest) > 0 .And. .Not. (Left(cRest, 1) == "(")
+		nP := At(" ", cRest)
+		If nP == 0
+			cT    := cRest
+			cRest := ""
+		Else
+			cT    := Left(cRest, nP - 1)
+			cRest := JcHtmCTr(SubStr(cRest, nP + 1))
+		EndIf
+		If cT == "screen" .Or. cT == "speech" .Or. cT == "tty" .Or. cT == "tv" .Or. cT == "projection" .Or. cT == "handheld"
+			lOk := .F.
+		EndIf
+	EndIf
+	// caracteristicas entre parenteses, ligadas por "and"
+	nP := At("(", cRest)
+	While nP > 0 .And. lOk
+		nQ := At(")", cRest, nP)
+		If nQ == 0
+			Exit
+		EndIf
+		cF  := JcHtmCTr(SubStr(cRest, nP + 1, nQ - nP - 1))
+		lOk := JcHtmCMf(cF, nW, nH)
+		nP  := At("(", cRest, nQ)
+	EndDo
+	If lNot
+		lOk := .Not. lOk
+	EndIf
+
+Return lOk
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCMpx
+Comprimento de uma consulta de midia em pixels CSS (-1 se nao entendeu).
+/*/
+Static Function JcHtmCMpx(cV)
+
+	Local cN := ""
+	Local cU := ""
+	Local nI := 1
+	Local nV := 0
+
+	cV := JcHtmCTr(cV)
+	While nI <= Len(cV) .And. SubStr(cV, nI, 1) $ "0123456789.-+"
+		nI++
+	EndDo
+	cN := Left(cV, nI - 1)
+	cU := JcHtmCTr(SubStr(cV, nI))
+	If Len(cN) == 0
+		Return -1
+	EndIf
+	nV := Val(cN)
+	If Len(cU) == 0 .Or. cU == "px"
+		Return nV
+	ElseIf cU == "em" .Or. cU == "rem"
+		Return nV * 16
+	ElseIf cU == "pt"
+		Return nV * 4 / 3
+	ElseIf cU == "in"
+		Return nV * 96
+	ElseIf cU == "cm"
+		Return nV * 96 / 2.54
+	ElseIf cU == "mm"
+		Return nV * 96 / 25.4
+	EndIf
+
+Return -1
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCMf
+Uma caracteristica de midia: "nome: valor", "nome" ou intervalo ("width >= 600px").
+/*/
+Static Function JcHtmCMf(cF, nW, nH)
+
+	Local nP   := At(":", cF)
+	Local cN   := ""
+	Local cV   := ""
+	Local nVal := 0
+	Local nCur := 0
+	Local nK   := 0
+
+	If nP > 0
+		cN := JcHtmCTr(Left(cF, nP - 1))
+		cV := JcHtmCTr(SubStr(cF, nP + 1))
+	Else
+		For nK := 1 To Len(cF)
+			If SubStr(cF, nK, 1) $ "<>="
+				Return JcHtmCMr(cF, nW, nH)
+			EndIf
+		Next nK
+		cN := cF
+	EndIf
+	If cN == "width" .Or. cN == "min-width" .Or. cN == "max-width" .Or. cN == "height" .Or. cN == "min-height" .Or. cN == "max-height"
+		nCur := nW
+		If "height" $ cN
+			nCur := nH
+		EndIf
+		nVal := JcHtmCMpx(cV)
+		If nVal < 0
+			Return .F.
+		EndIf
+		If Left(cN, 4) == "min-"
+			Return nCur >= nVal
+		ElseIf Left(cN, 4) == "max-"
+			Return nCur <= nVal
+		EndIf
+		Return Abs(nCur - nVal) < 0.5
+	EndIf
+	If cN == "orientation"
+		Return (cV == "portrait") == (nH >= nW)
+	EndIf
+	If cN == "prefers-color-scheme"
+		Return cV == "light"
+	EndIf
+	If cN == "prefers-reduced-motion" .Or. cN == "prefers-contrast" .Or. cN == "prefers-reduced-transparency"
+		Return cV == "no-preference" .Or. cV == "none"
+	EndIf
+	If cN == "hover" .Or. cN == "any-hover" .Or. cN == "pointer" .Or. cN == "any-pointer"
+		Return cV == "none"
+	EndIf
+	If cN == "color" .Or. cN == "min-color"
+		Return .T.
+	EndIf
+	If cN == "resolution" .Or. cN == "min-resolution" .Or. cN == "-webkit-min-device-pixel-ratio" .Or. cN == "min--moz-device-pixel-ratio" .Or. cN == "min-device-pixel-ratio"
+		Return Left(cN, 4) == "min-" .Or. Left(cN, 12) == "-webkit-min-"
+	EndIf
+	If cN == "display-mode"
+		Return cV == "browser"
+	EndIf
+
+Return .F.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCMr
+Caracteristica em sintaxe de intervalo: "width >= 600px", "600px <= width", "400px <= width <= 700px" (so largura e altura).
+/*/
+Static Function JcHtmCMr(cF, nW, nH)
+
+	Local aT   := {}
+	Local aOp  := {}
+	Local nI   := 1
+	Local cAc  := ""
+	Local cC   := ""
+	Local cNm  := ""
+	Local nCur := 0
+	Local nN   := 0
+	Local nIx  := 0
+	Local lOk  := .T.
+	Local nA   := 0
+	Local nB   := 0
+
+	While nI <= Len(cF)
+		cC := SubStr(cF, nI, 1)
+		If cC $ "<>="
+			If Len(JcHtmCTr(cAc)) > 0
+				AAdd(aT, JcHtmCTr(cAc))
+			EndIf
+			cAc := ""
+			cNm := cC
+			If nI < Len(cF) .And. SubStr(cF, nI + 1, 1) == "="
+				cNm += "="
+				nI++
+			EndIf
+			AAdd(aOp, cNm)
+		Else
+			cAc += cC
+		EndIf
+		nI++
+	EndDo
+	If Len(JcHtmCTr(cAc)) > 0
+		AAdd(aT, JcHtmCTr(cAc))
+	EndIf
+	For nIx := 1 To Len(aT)
+		If aT[nIx] == "width" .Or. aT[nIx] == "height"
+			nN := nIx
+			Exit
+		EndIf
+	Next nIx
+	If nN == 0
+		Return .F.
+	EndIf
+	nCur := nW
+	If aT[nN] == "height"
+		nCur := nH
+	EndIf
+	// valor OP nome (operador antes do nome) e nome OP valor (operador depois)
+	If nN > 1
+		nA := JcHtmCMpx(aT[nN - 1])
+		If nA < 0
+			Return .F.
+		EndIf
+		lOk := JcHtmCMc(nA, aOp[nN - 1], nCur)
+	EndIf
+	If nN < Len(aT)
+		nB := JcHtmCMpx(aT[nN + 1])
+		If nB < 0
+			Return .F.
+		EndIf
+		lOk := lOk .And. JcHtmCMc(nCur, aOp[nN], nB)
+	EndIf
+
+Return lOk
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmCMc
+Compara nA OP nB (OP: <, <=, >, >=, =).
+/*/
+Static Function JcHtmCMc(nA, cOp, nB)
+
+	If cOp == "<"
+		Return nA < nB
+	ElseIf cOp == "<="
+		Return nA <= nB
+	ElseIf cOp == ">"
+		Return nA > nB
+	ElseIf cOp == ">="
+		Return nA >= nB
+	EndIf
+
+Return Abs(nA - nB) < 0.5
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} AddSheet
+Le o texto de uma folha: regras, @media (so as que valem para impressao), @page, @supports/@layer (aceitos).
+nOri: 0 = padrao do navegador, 1 = autor.
+/*/
+Method AddSheet( cText, nOri ) Class Sheet
+
+	Local cS    := JcHtmCNoCm(cText)
+	Local nI    := 1
+	Local nL    := Len(cS)
+	Local nA    := 0
+	Local nB    := 0
+	Local cHead := ""
+	Local cBody := ""
+	Local cNome := ""
+	Local cCond := ""
+	Local cSel  := ""
+	Local aDc   := {}
+	Local nJ    := 0
+
+	While nI <= nL
+		While nI <= nL .And. JcHtmCWs(SubStr(cS, nI, 1))
+			nI++
+		EndDo
+		If nI > nL
+			Exit
+		EndIf
+		If SubStr(cS, nI, 1) == "@"
+			nA := JcHtmCFnd(cS, "{;", nI)
+			If nA == 0
+				Exit
+			EndIf
+			cHead := JcHtmCTr(SubStr(cS, nI, nA - nI))
+			If SubStr(cS, nA, 1) == ";"
+				nI := nA + 1
+				Loop
+			EndIf
+			// @font-face nao tem chaves dentro e pode ter centenas de KB de base64: acha o fim direto
+			If Lower(Left(cHead, 10)) == "@font-face"
+				nB := At("}", cS, nA)
+			Else
+				nB := JcHtmCMch(cS, nA)
+			EndIf
+			If nB == 0
+				nB := nL + 1
+			EndIf
+			cBody := SubStr(cS, nA + 1, nB - nA - 1)
+			cNome := Lower(Left(cHead + " ", At(" ", cHead + " ") - 1))
+			Do Case
+			Case cNome == "@media"
+				cCond := Lower(SubStr(cHead, 7))
+				If JcHtmCMq(cCond, 718, 1047)
+					::AddSheet(cBody, nOri)
+				EndIf
+			Case Left(cNome, 10) == "@font-face"
+				::AddFace(cBody)
+			Case cNome == "@page" .Or. Left(cNome, 6) == "@page:"
+				// so "@page" vale para todas as folhas e "@page :first" para a primeira; :left, :right e pagina nomeada ficam de fora
+				cSel := Lower(JcHtmCTr(SubStr(cHead, 6)))
+				If Len(cSel) == 0 .Or. cSel == ":first"
+					aDc := JcHtmCDcl(JcHtmCSb(cBody))
+					For nJ := 1 To Len(aDc)
+						If Len(cSel) == 0
+							AAdd(::aPage, {aDc[nJ][DC_PRO], aDc[nJ][DC_VAL]})
+						Else
+							AAdd(::aPageF, {aDc[nJ][DC_PRO], aDc[nJ][DC_VAL]})
+						EndIf
+					Next nJ
+				EndIf
+			Case cNome == "@supports" .Or. cNome == "@layer" .Or. cNome == "@container"
+				::AddSheet(cBody, nOri)
+			EndCase
+			nI := nB + 1
+		Else
+			nA := At("{", cS, nI)
+			If nA == 0
+				Exit
+			EndIf
+			cHead := JcHtmCTr(SubStr(cS, nI, nA - nI))
+			nB := JcHtmCMch(cS, nA)
+			If nB == 0
+				nB := nL + 1
+			EndIf
+			cBody := SubStr(cS, nA + 1, nB - nA - 1)
+			::AddRule(cHead, cBody, nOri)
+			nI := nB + 1
+		EndIf
+	EndDo
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} AddFace
+Guarda um @font-face em aFaces: {familia (minusculas), negrito, italico, lista de enderecos do src}. Os url(...) sao tirados
+do bloco antes de separar as declaracoes (um data: tem ";" no meio).
+/*/
+Method AddFace( cBody ) Class Sheet
+
+	Local cResto := ""
+	Local cLow   := Lower(cBody)
+	Local aUrl   := {}
+	Local aDc    := {}
+	Local cFam   := ""
+	Local cV     := ""
+	Local cQ     := ""
+	Local lB     := .F.
+	Local lI     := .F.
+	Local nPos   := 1
+	Local nP     := At("url(", cLow)
+	Local nA     := 0
+	Local nB     := 0
+	Local nI     := 0
+	Local lRuim  := .F.
+
+	While nP > 0
+		cResto += SubStr(cBody, nPos, nP - nPos)
+		nA := nP + 4
+		While nA <= Len(cBody) .And. SubStr(cBody, nA, 1) == " "
+			nA++
+		EndDo
+		cQ := SubStr(cBody, nA, 1)
+		If cQ == '"' .Or. cQ == "'"
+			nA++
+			nB := At(cQ, cBody, nA)
+		Else
+			nB := At(")", cBody, nA)
+		EndIf
+		If nB == 0
+			nPos := Len(cBody) + 1
+			Exit
+		EndIf
+		// texto entre aspas nao pode ter quebra de linha: o navegador descarta o src (e usa a fonte padrao)
+		If .Not. ((cQ == '"' .Or. cQ == "'") .And. (Chr(10) $ SubStr(cBody, nA, nB - nA) .Or. Chr(13) $ SubStr(cBody, nA, nB - nA)))
+			AAdd(aUrl, JcHtmCTr(SubStr(cBody, nA, nB - nA)))
+		Else
+			lRuim := .T.
+		EndIf
+		nPos := At(")", cBody, nB)
+		If nPos == 0
+			nPos := Len(cBody)
+		EndIf
+		nPos++
+		nP := At("url(", cLow, nPos)
+	EndDo
+	cResto += SubStr(cBody, nPos)
+	aDc := JcHtmCDcl(cResto)
+	For nI := 1 To Len(aDc)
+		cV := Lower(aDc[nI][DC_VAL])
+		If aDc[nI][DC_PRO] == "font-family"
+			cFam := JcHtmCTr(StrTran(StrTran(cV, '"', ""), "'", ""))
+		ElseIf aDc[nI][DC_PRO] == "font-weight"
+			lB := ("bold" $ cV .Or. Val(cV) >= 600)
+		ElseIf aDc[nI][DC_PRO] == "font-style"
+			lI := ("italic" $ cV .Or. "oblique" $ cV)
+		EndIf
+	Next nI
+	// face com src invalido fica na lista sem enderecos: a familia e pulada na font-family
+	If Len(cFam) > 0 .And. (Len(aUrl) > 0 .Or. lRuim)
+		AAdd(::aFaces, {cFam, lB, lI, aUrl})
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} AddRule
+Acrescenta uma regra "seletores { declaracoes }".
+/*/
+Method AddRule( cHead, cBody, nOri ) Class Sheet
+
+	Local aSl  := JcHtmCSpl(cHead, ",")
+	Local aSel := {}
+	Local aOne := Nil
+	Local aDc  := JcHtmCDcl(cBody)
+	Local nI   := 0
+
+	For nI := 1 To Len(aSl)
+		aOne := JcHtmCSl1(aSl[nI])
+		If ValType(aOne) == "A"
+			AAdd(aSel, aOne)
+		EndIf
+	Next nI
+	If Len(aSel) == 0 .Or. Len(aDc) == 0
+		Return .F.
+	EndIf
+	::nOrd++
+	AAdd(::aRules, {aSel, aDc, ::nOrd, nOri})
+
+Return .T.

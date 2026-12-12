@@ -1,0 +1,1363 @@
+/*
+	Html2PDF (ADVPL/TLPP) - conversor de HTML e CSS para PDF 100% em ADVPL/TLPP, sem navegador.
+	Copyright (c) 2026 Julio | juliocbarros339@gmail.com
+	Licenca: MIT com Commons Clause (veja o arquivo LICENSE): uso livre, proibido vender.
+*/
+#include "tlpp-core.th"
+#include "TOTVS.CH"
+
+namespace jc.h2p
+
+/*
+	JUNTAR PDFs (jc.h2p): copia as paginas de varios PDFs prontos para um arquivo so, 100% ADVPL (sem pdftk/qpdf).
+	Chamada de fora do namespace: jc.h2p.U_JcPdfJoin(aOrigens, cSaida, @cErro).
+
+	Como funciona: de cada origem le o indice de objetos (tabela xref ou xref stream, inclusive object streams), percorre a
+	arvore de paginas, copia cada pagina e tudo o que ela usa com numeracao nova, e no fim grava uma arvore de paginas unica.
+	Os dados dos streams (conteudo, fontes, imagens) sao copiados como estao, sem descompactar.
+
+	Fica de fora: PDF com senha (juntar antes de proteger), marcadores, formulario interativo e assinatura digital.
+
+	Para GRAVAR com senha use jc.h2p.U_JcPdfSenha (jc.pdfsenha.tlpp), que reaproveita esta classe com oCifra preenchido.
+*/
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcPdfJoin
+Junta varios PDFs em um, na ordem informada.
+@param aOrigens, array, caminhos de .pdf no servidor (relativos ao RootPath ou completos dentro dele) ou o proprio conteudo do PDF
+@param cSaida, character, caminho do .pdf a gravar (pode ser um dos de origem)
+@param cErro, character, por referencia: "" se deu certo; senao a mensagem
+@return logical, .T. se gravou
+@author Julio | juliocbarros339@gmail.com
+@since 10/12/2026
+/*/
+User Function JcPdfJoin(aOrigens, cSaida, cErro)
+
+	Local oM   := Nil
+	Local lOk  := .F.
+	Local nI   := 0
+	Local oEx  := Nil
+	Local bErr := ErrorBlock({|oE| Break(oE)})
+
+	cErro := ""
+
+	If ValType(aOrigens) <> "A" .Or. Len(aOrigens) == 0
+		ErrorBlock(bErr)
+		cErro := "nenhuma origem informada"
+		Return .F.
+	EndIf
+
+	Begin Sequence
+		oM := PdfMerge():New(cSaida)
+		lOk := Len(oM:cErro) == 0
+		For nI := 1 To Len(aOrigens)
+			If .Not. lOk
+				Exit
+			EndIf
+			lOk := oM:Add(aOrigens[nI])
+		Next nI
+		If lOk
+			lOk := oM:Fecha()
+		EndIf
+		cErro := oM:cErro
+		If .Not. lOk .And. Empty(cErro)
+			cErro := "nao foi possivel juntar os PDFs"
+		EndIf
+		If .Not. lOk
+			oM:Cancela()
+		EndIf
+	Recover Using oEx
+		lOk   := .F.
+		cErro := "erro ao juntar PDF: " + oEx:Description
+		If ValType(oM) == "O"
+			oM:Cancela()
+		EndIf
+	End Sequence
+	ErrorBlock(bErr)
+
+Return lOk
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} PdfMerge
+Montagem do PDF unico. New(cSaida), Add(origem) para cada PDF, Fecha(). A saida e gravada em um .tmp e so vira o arquivo
+final no Fecha.
+@author Julio | juliocbarros339@gmail.com
+@since 10/12/2026
+/*/
+Class PdfMerge
+
+	Public Data cErro  As Character
+	Public Data cSaida As Character
+	Public Data nHnd   As Numeric
+	Public Data nPos   As Numeric
+	Public Data nObj   As Numeric
+	Public Data aOff   As Array
+	Public Data aKids  As Array
+	// origem em leitura
+	Public Data cPdf   As Character
+	Public Data nBase  As Numeric
+	Public Data nRoot  As Numeric
+	Public Data aXr    As Array
+	Public Data aMap   As Array
+	Public Data aFila  As Array
+	Public Data aStm   As Array
+	Public Data aPgs   As Array
+	// PdfCifra quando a saida deve pedir senha; senao Nil
+	Public Data oCifra As Object
+
+	Public Method New( cSaida ) Constructor
+	Public Method Add( cOrigem ) As Logical
+	Public Method Fecha() As Logical
+	Public Method Cancela()
+	Public Method Indice() As Logical
+	Public Method IndTabela( nIni, nProx, nHib ) As Logical
+	Public Method IndStream( nIni, nProx ) As Logical
+	Public Method Guarda( nNum, aEnt )
+	Public Method Trailer( cDic ) As Logical
+	Public Method Objeto( nNum, cDic, cDados, lStm ) As Logical
+	Public Method LeObj( nIni, cDic, cDados, lStm ) As Logical
+	Public Method Pacote( nNum ) As Array
+	Public Method Descompacta( cDic, cDados, cOut ) As Logical
+	Public Method Arvore( nNum, aHerd, nNivel )
+	Public Method Renumera( cTxt ) As Character
+	Public Method NovaRef( nVelho ) As Character
+	Public Method Grava( nNum, cDic, cDados, lStm )
+	Public Method Protege( nNum, cDic ) As Character
+	Public Method Escreve( cBytes )
+
+EndClass
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} New
+Cria o arquivo temporario de saida. Os objetos 1 (catalogo) e 2 (arvore de paginas) sao gravados no Fecha.
+/*/
+Method New( cSaida ) Class PdfMerge
+
+	::cErro  := ""
+	::cSaida := JcPmCamin(cSaida)
+	::nPos   := 0
+	::nObj   := 2
+	::aOff   := {}
+	::aKids  := {}
+	::oCifra := Nil
+	::nHnd   := FCreate(::cSaida + ".tmp", 0, , .F.)
+	If ::nHnd < 0
+		::cErro := "nao foi possivel criar a saida: " + cSaida
+	Else
+		::Escreve("%PDF-1.7" + Chr(10) + "%" + Chr(226) + Chr(227) + Chr(207) + Chr(211) + Chr(10))
+	EndIf
+
+Return Self
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Add
+Copia todas as paginas de um PDF (caminho ou conteudo).
+/*/
+Method Add( cOrigem ) Class PdfMerge
+
+	Local cNome  := "conteudo em memoria"
+	Local cDic   := ""
+	Local cDados := ""
+	Local cVal   := ""
+	Local cNovo  := ""
+	Local lStm   := .F.
+	Local nI     := 0
+	Local nK     := 0
+	Local nNum   := 0
+	Local aPg    := {}
+	Local aNomes := {"/Resources", "/MediaBox", "/CropBox", "/Rotate"}
+
+	If Left(cOrigem, 5) == "%PDF-"
+		::cPdf := cOrigem
+	Else
+		cNome  := cOrigem
+		::cPdf := JcPmLeArq(cOrigem)
+	EndIf
+	::nBase := At("%PDF-", Left(::cPdf, 1024)) - 1
+	If ::nBase < 0
+		::cErro := "arquivo nao encontrado ou nao e PDF: " + cNome
+		Return .F.
+	EndIf
+	::aXr   := {}
+	::aStm  := {}
+	::aFila := {}
+	::aPgs  := {}
+	::nRoot := 0
+	If .Not. ::Indice()
+		::cErro += " (" + cNome + ")"
+		Return .F.
+	EndIf
+	::aMap := Array(Len(::aXr))
+	AFill(::aMap, 0)
+
+	If .Not. ::Objeto(::nRoot, @cDic, @cDados, @lStm)
+		::cErro := "catalogo nao encontrado: " + cNome
+		Return .F.
+	EndIf
+	::aMap[::nRoot + 1] := 1
+	cVal := JcPmChave(cDic, "/Pages")
+	If cVal == Nil
+		::cErro := "PDF sem arvore de paginas: " + cNome
+		Return .F.
+	EndIf
+	::Arvore(Val(cVal), {Nil, Nil, Nil, Nil}, 1)
+	If Len(::aPgs) == 0
+		::cErro := "PDF sem paginas: " + cNome
+		Return .F.
+	EndIf
+
+	// numera todas as paginas antes, para links entre elas apontarem certo
+	For nI := 1 To Len(::aPgs)
+		::nObj++
+		::aMap[::aPgs[nI][1] + 1] := ::nObj
+		AAdd(::aKids, ::nObj)
+	Next nI
+
+	For nI := 1 To Len(::aPgs)
+		aPg  := ::aPgs[nI]
+		cDic := JcPmSemCh(aPg[2], "/Parent")
+		// atributos herdados dos nos de cima, que nao vao para o arquivo novo
+		For nK := 1 To 4
+			If aPg[3][nK] <> Nil .And. JcPmChave(cDic, aNomes[nK]) == Nil
+				cDic := JcPmPoe(cDic, aNomes[nK], aPg[3][nK])
+			EndIf
+		Next nK
+		cNovo := JcPmPoe(::Renumera(cDic), "/Parent", "2 0 R")
+		::Grava(::aMap[aPg[1] + 1], cNovo, "", .F.)
+	Next nI
+
+	// o que as paginas usam; a fila cresce enquanto e processada
+	nI := 1
+	While nI <= Len(::aFila)
+		nNum := ::aFila[nI]
+		If ::Objeto(nNum, @cDic, @cDados, @lStm)
+			::Grava(::aMap[nNum + 1], ::Renumera(cDic), cDados, lStm)
+		Else
+			::Grava(::aMap[nNum + 1], "null", "", .F.)
+		EndIf
+		nI++
+	EndDo
+
+	::cPdf := ""
+	::aStm := {}
+
+Return Len(::cErro) == 0
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Fecha
+Grava catalogo, arvore de paginas e indice, e troca o temporario pelo arquivo final.
+/*/
+Method Fecha() Class PdfMerge
+
+	Local cKids := ""
+	Local cXref := ""
+	Local nIni  := 0
+	Local nI    := 0
+	Local oCif  := Nil
+	Local cExtra := ""
+	Local cId   := ""
+
+	If Len(::cErro) > 0 .Or. Len(::aKids) == 0
+		Return .F.
+	EndIf
+	For nI := 1 To Len(::aKids)
+		cKids += cValToChar(::aKids[nI]) + " 0 R "
+	Next nI
+	::Grava(1, "<< /Type /Catalog /Pages 2 0 R >>", "", .F.)
+	::Grava(2, "<< /Type /Pages /Kids [" + cKids + "] /Count " + cValToChar(Len(::aKids)) + " >>", "", .F.)
+
+	If ValType(::oCifra) == "O"
+		// o dicionario da senha vai em claro
+		oCif     := ::oCifra
+		::oCifra := Nil
+		::nObj++
+		::Grava(::nObj, oCif:Dicionario(), "", .F.)
+		cId      := JcPmHexa(oCif:cId)
+		cExtra := " /Encrypt " + cValToChar(::nObj) + " 0 R /ID [<" + cId + "><" + cId + ">]"
+	EndIf
+
+	nIni  := ::nPos
+	cXref := "xref" + Chr(10) + "0 " + cValToChar(::nObj + 1) + Chr(10) + "0000000000 65535 f" + Chr(13) + Chr(10)
+	For nI := 1 To ::nObj
+		If nI <= Len(::aOff) .And. ::aOff[nI] <> Nil
+			cXref += StrZero(::aOff[nI], 10) + " 00000 n" + Chr(13) + Chr(10)
+		Else
+			cXref += "0000000000 65535 f" + Chr(13) + Chr(10)
+		EndIf
+	Next nI
+	::Escreve(cXref)
+	::Escreve("trailer" + Chr(10) + "<< /Size " + cValToChar(::nObj + 1) + " /Root 1 0 R" + cExtra + " >>" + Chr(10) + ;
+		"startxref" + Chr(10) + cValToChar(nIni) + Chr(10) + "%%EOF" + Chr(10))
+	FClose(::nHnd)
+	::nHnd := -1
+	If Len(::cErro) > 0
+		Return .F.
+	EndIf
+	FErase(::cSaida, , .F.)
+	If FRename(::cSaida + ".tmp", ::cSaida, , .F.) < 0
+		::cErro := "nao foi possivel gravar a saida: " + ::cSaida
+		Return .F.
+	EndIf
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Cancela
+Fecha e apaga o temporario.
+/*/
+Method Cancela() Class PdfMerge
+
+	If ::nHnd >= 0
+		FClose(::nHnd)
+		::nHnd := -1
+	EndIf
+	FErase(::cSaida + ".tmp", , .F.)
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Indice
+Le o indice de objetos da origem, da revisao mais nova para a mais antiga (/Prev).
+/*/
+Method Indice() Class PdfMerge
+
+	Local nP     := RAt("startxref", ::cPdf)
+	Local nOff   := 0
+	Local nProx  := 0
+	Local nHib   := 0
+	Local nLixo  := 0
+	Local nVolta := 0
+	Local lOk    := .T.
+
+	If nP == 0
+		::cErro := "PDF sem indice (startxref)"
+		Return .F.
+	EndIf
+	nOff := Val(JcPmApara(SubStr(::cPdf, nP + 9, 40)))
+	While nOff >= 0 .And. nVolta < 40 .And. lOk
+		nVolta++
+		nProx := -1
+		nHib  := -1
+		If Left(JcPmApara(SubStr(::cPdf, ::nBase + nOff + 1, 8)), 4) == "xref"
+			lOk := ::IndTabela(::nBase + nOff + 1, @nProx, @nHib)
+			// arquivo hibrido: os objetos dentro de object streams estao no xref stream apontado pela tabela
+			If lOk .And. nHib >= 0
+				lOk := ::IndStream(::nBase + nHib + 1, @nLixo)
+			EndIf
+		Else
+			lOk := ::IndStream(::nBase + nOff + 1, @nProx)
+		EndIf
+		nOff := nProx
+	EndDo
+	If lOk .And. ::nRoot == 0
+		::cErro := "PDF sem catalogo no indice"
+		lOk := .F.
+	EndIf
+
+Return lOk
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} IndTabela
+Tabela "xref ... trailer". Entradas livres sao ignoradas.
+/*/
+Method IndTabela( nIni, nProx, nHib ) Class PdfMerge
+
+	Local nT    := At("trailer", ::cPdf, nIni)
+	Local cTab  := ""
+	Local cDic  := ""
+	Local cVal  := ""
+	Local aN    := {}
+	Local nI    := 1
+	Local nK    := 0
+	Local nNum  := 0
+	Local nQt   := 0
+	Local nPosT := 1
+	Local nIniV := 0
+
+	If nT == 0
+		::cErro := "indice incompleto (sem trailer)"
+		Return .F.
+	EndIf
+	cTab := SubStr(::cPdf, At("xref", ::cPdf, nIni) + 4, nT - At("xref", ::cPdf, nIni) - 4)
+	aN   := JcPmPals(cTab)
+	While nI + 1 <= Len(aN)
+		nNum := Val(aN[nI])
+		nQt  := Val(aN[nI + 1])
+		nI += 2
+		For nK := 0 To nQt - 1
+			If nI + 2 > Len(aN)
+				Exit
+			EndIf
+			If aN[nI + 2] == "n" .And. Val(aN[nI]) > 0
+				::Guarda(nNum + nK, {1, Val(aN[nI]), 0})
+			EndIf
+			nI += 3
+		Next nK
+	EndDo
+
+	cDic := SubStr(::cPdf, nT + 7, 4096)
+	JcPmValor(cDic, @nPosT, @nIniV)
+	cDic := SubStr(cDic, nIniV, nPosT - nIniV)
+	If .Not. ::Trailer(cDic)
+		Return .F.
+	EndIf
+	cVal := JcPmChave(cDic, "/Prev")
+	If cVal <> Nil
+		nProx := Val(cVal)
+	EndIf
+	cVal := JcPmChave(cDic, "/XRefStm")
+	If cVal <> Nil
+		nHib := Val(cVal)
+	EndIf
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} IndStream
+Indice em xref stream (PDF 1.5+).
+/*/
+Method IndStream( nIni, nProx ) Class PdfMerge
+
+	Local cDic   := ""
+	Local cDados := ""
+	Local cBin   := ""
+	Local cVal   := ""
+	Local lStm   := .F.
+	Local aW     := {}
+	Local aIdx   := {}
+	Local aF     := {0, 0, 0}
+	Local nTam   := 0
+	Local nP     := 1
+	Local nS     := 0
+	Local nK     := 0
+	Local nC     := 0
+	Local nB     := 0
+
+	If .Not. ::LeObj(nIni, @cDic, @cDados, @lStm) .Or. .Not. lStm .Or. JcPmChave(cDic, "/W") == Nil
+		::cErro := "indice do PDF invalido"
+		Return .F.
+	EndIf
+	If .Not. ::Trailer(cDic) .Or. .Not. ::Descompacta(cDic, cDados, @cBin)
+		Return .F.
+	EndIf
+	aW := JcPmPals(JcPmChave(cDic, "/W"))
+	If Len(aW) < 3
+		::cErro := "indice do PDF invalido (/W)"
+		Return .F.
+	EndIf
+	cVal := JcPmChave(cDic, "/Index")
+	If cVal == Nil
+		aIdx := {"0", JcPmChave(cDic, "/Size")}
+	Else
+		aIdx := JcPmPals(cVal)
+	EndIf
+	nTam := Val(aW[1]) + Val(aW[2]) + Val(aW[3])
+	For nS := 1 To Len(aIdx) - 1 Step 2
+		For nK := 0 To Val(aIdx[nS + 1]) - 1
+			If nTam == 0 .Or. nP + nTam - 1 > Len(cBin)
+				Exit
+			EndIf
+			For nC := 1 To 3
+				aF[nC] := 0
+				For nB := 1 To Val(aW[nC])
+					aF[nC] := (aF[nC] * 256) + Asc(SubStr(cBin, nP, 1))
+					nP++
+				Next nB
+			Next nC
+			// sem o primeiro campo, o tipo e 1
+			If Val(aW[1]) == 0
+				aF[1] := 1
+			EndIf
+			If aF[1] == 1 .And. aF[2] > 0
+				::Guarda(Val(aIdx[nS]) + nK, {1, aF[2], 0})
+			ElseIf aF[1] == 2
+				::Guarda(Val(aIdx[nS]) + nK, {2, aF[2], aF[3]})
+			EndIf
+		Next nK
+	Next nS
+	cVal := JcPmChave(cDic, "/Prev")
+	If cVal <> Nil
+		nProx := Val(cVal)
+	EndIf
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Guarda
+Registra a posicao de um objeto; a revisao mais nova (lida primeiro) vence.
+/*/
+Method Guarda( nNum, aEnt ) Class PdfMerge
+
+	If nNum + 1 > Len(::aXr)
+		ASize(::aXr, nNum + 256)
+	EndIf
+	If ::aXr[nNum + 1] == Nil
+		::aXr[nNum + 1] := aEnt
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Trailer
+Catalogo e protecao por senha, lidos do trailer (ou do dicionario do xref stream).
+/*/
+Method Trailer( cDic ) Class PdfMerge
+
+	Local cVal := JcPmChave(cDic, "/Root")
+
+	If JcPmChave(cDic, "/Encrypt") <> Nil
+		::cErro := "o PDF de origem ja tem senha (juntar ou proteger exige o arquivo aberto)"
+		Return .F.
+	EndIf
+	If cVal <> Nil .And. ::nRoot == 0
+		::nRoot := Val(cVal)
+	EndIf
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Objeto
+Corpo (e dados, se for stream) do objeto nNum da origem.
+/*/
+Method Objeto( nNum, cDic, cDados, lStm ) Class PdfMerge
+
+	Local aE  := Nil
+	Local aPc := {}
+	Local nI  := 0
+
+	cDic   := ""
+	cDados := ""
+	lStm   := .F.
+	If nNum < 0 .Or. nNum + 1 > Len(::aXr) .Or. ::aXr[nNum + 1] == Nil
+		Return .F.
+	EndIf
+	aE := ::aXr[nNum + 1]
+	If aE[1] == 1
+		Return ::LeObj(::nBase + aE[2] + 1, @cDic, @cDados, @lStm)
+	EndIf
+	aPc := ::Pacote(aE[2])
+	nI  := aE[3] + 1
+	If Len(aPc) == 0 .Or. nI > Len(aPc[3])
+		Return .F.
+	EndIf
+	If nI < Len(aPc[3])
+		cDic := SubStr(aPc[2], aPc[3][nI], aPc[3][nI + 1] - aPc[3][nI])
+	Else
+		cDic := SubStr(aPc[2], aPc[3][nI])
+	EndIf
+	cDic := JcPmApara(cDic)
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} LeObj
+Le o "n g obj ... endobj" (ou "stream") que comeca na posicao nIni do arquivo.
+/*/
+Method LeObj( nIni, cDic, cDados, lStm ) Class PdfMerge
+
+	Local nTam  := 2048
+	Local cTr   := ""
+	Local cTp   := ""
+	Local cPal  := ""
+	Local cVal  := ""
+	Local cL    := ""
+	Local cLx   := ""
+	Local lLx   := .F.
+	Local nP    := 1
+	Local nIniT := 0
+	Local nCorp := 0
+	Local nStm  := 0
+	Local nLen  := 0
+	Local nFim  := 0
+
+	cDic   := ""
+	cDados := ""
+	lStm   := .F.
+	While .T.
+		cTr := SubStr(::cPdf, nIni, nTam)
+		nP  := 1
+		JcPmTok(cTr, @nP, @nIniT)
+		JcPmTok(cTr, @nP, @nIniT)
+		cTp := JcPmTok(cTr, @nP, @nIniT)
+		If .Not. (cTp == "w" .And. SubStr(cTr, nIniT, nP - nIniT) == "obj")
+			Return .F.
+		EndIf
+		nCorp := nP
+		While .T.
+			cTp := JcPmTok(cTr, @nP, @nIniT)
+			If cTp == ""
+				Exit
+			EndIf
+			If cTp == "w"
+				cPal := SubStr(cTr, nIniT, nP - nIniT)
+				If cPal == "endobj"
+					cDic := JcPmApara(SubStr(cTr, nCorp, nIniT - nCorp))
+					Return .T.
+				ElseIf cPal == "stream"
+					cDic := JcPmApara(SubStr(cTr, nCorp, nIniT - nCorp))
+					lStm := .T.
+					Exit
+				EndIf
+			EndIf
+		EndDo
+		If lStm
+			Exit
+		EndIf
+		If nIni + nTam > Len(::cPdf)
+			Return .F.
+		EndIf
+		nTam := nTam * 4
+	EndDo
+
+	nStm := nIni + nP - 1
+	If SubStr(::cPdf, nStm, 1) == Chr(13)
+		nStm++
+	EndIf
+	If SubStr(::cPdf, nStm, 1) == Chr(10)
+		nStm++
+	EndIf
+	cVal := JcPmChave(cDic, "/Length")
+	If cVal <> Nil
+		If "R" $ cVal
+			If ::Objeto(Val(cVal), @cL, @cLx, @lLx)
+				nLen := Val(cL)
+			EndIf
+		Else
+			nLen := Val(cVal)
+		EndIf
+	EndIf
+	// /Length errado: vale o endstream
+	If nLen <= 0 .Or. .Not. (Left(JcPmApara(SubStr(::cPdf, nStm + nLen, 12)), 9) == "endstream")
+		nFim := At("endstream", ::cPdf, nStm)
+		If nFim == 0
+			Return .F.
+		EndIf
+		nLen := nFim - nStm
+		If SubStr(::cPdf, nStm + nLen - 1, 1) == Chr(10)
+			nLen--
+		EndIf
+		If SubStr(::cPdf, nStm + nLen - 1, 1) == Chr(13)
+			nLen--
+		EndIf
+		cDic := JcPmPoe(JcPmSemCh(cDic, "/Length"), "/Length", cValToChar(nLen))
+	EndIf
+	cDados := SubStr(::cPdf, nStm, nLen)
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Pacote
+Object stream nNum descompactado: {numero, texto, posicao de cada objeto no texto}. Guardado para os proximos pedidos.
+/*/
+Method Pacote( nNum ) Class PdfMerge
+
+	Local cDic   := ""
+	Local cDados := ""
+	Local cTxt   := ""
+	Local lStm   := .F.
+	Local aN     := {}
+	Local aPos   := {}
+	Local aRet   := {}
+	Local nI     := 0
+	Local nQt    := 0
+	Local nPri   := 0
+
+	For nI := 1 To Len(::aStm)
+		If ::aStm[nI][1] == nNum
+			Return ::aStm[nI]
+		EndIf
+	Next nI
+	// um object stream nunca esta dentro de outro
+	If nNum + 1 > Len(::aXr) .Or. ::aXr[nNum + 1] == Nil .Or. ::aXr[nNum + 1][1] <> 1
+		Return {}
+	EndIf
+	If .Not. ::Objeto(nNum, @cDic, @cDados, @lStm) .Or. .Not. lStm .Or. .Not. ::Descompacta(cDic, cDados, @cTxt)
+		Return {}
+	EndIf
+	nQt  := Val(cValToChar(JcPmChave(cDic, "/N")))
+	nPri := Val(cValToChar(JcPmChave(cDic, "/First")))
+	aN   := JcPmPals(Left(cTxt, nPri))
+	For nI := 1 To nQt
+		If nI * 2 > Len(aN)
+			Exit
+		EndIf
+		AAdd(aPos, nPri + Val(aN[nI * 2]) + 1)
+	Next nI
+	aRet := {nNum, cTxt, aPos}
+	AAdd(::aStm, aRet)
+
+Return aRet
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Descompacta
+So para o que o merge precisa abrir (xref stream e object stream): sem filtro ou FlateDecode, com preditor PNG.
+/*/
+Method Descompacta( cDic, cDados, cOut ) Class PdfMerge
+
+	Local cFil  := JcPmChave(cDic, "/Filter")
+	Local cPar  := JcPmChave(cDic, "/DecodeParms")
+	Local nTam  := 0
+	Local nPred := 0
+	Local nCols := 1
+	Local nP    := 0
+	Local lOk   := .F.
+
+	cOut := cDados
+	If cFil == Nil
+		Return .T.
+	EndIf
+	If .Not. ("FlateDecode" $ cFil) .Or. "ASCII" $ cFil .Or. "LZW" $ cFil
+		::cErro := "filtro nao suportado no indice do PDF: " + cFil
+		Return .F.
+	EndIf
+	nTam := Max(Len(cDados) * 8, 65536)
+	While .Not. lOk .And. nTam <= 67108864
+		cOut := ""
+		nP   := nTam
+		lOk  := Uncompress(@cOut, @nP, cDados, Len(cDados))
+		nTam := nTam * 4
+	EndDo
+	If .Not. lOk
+		::cErro := "nao foi possivel descompactar o indice do PDF"
+		Return .F.
+	EndIf
+	cOut := Left(cOut, nP)
+	If cPar <> Nil
+		nP := At("/Predictor", cPar)
+		If nP > 0
+			nPred := Val(JcPmApara(SubStr(cPar, nP + 10, 8)))
+		EndIf
+		nP := At("/Columns", cPar)
+		If nP > 0
+			nCols := Val(JcPmApara(SubStr(cPar, nP + 8, 8)))
+		EndIf
+		If nPred >= 10
+			cOut := JcPmPng(cOut, nCols)
+		EndIf
+	EndIf
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Arvore
+Percorre a arvore de paginas, guardando em aPgs {numero, dicionario, atributos herdados} na ordem.
+/*/
+Method Arvore( nNum, aHerd, nNivel ) Class PdfMerge
+
+	Local cDic   := ""
+	Local cDados := ""
+	Local cKids  := ""
+	Local cVal   := ""
+	Local lStm   := .F.
+	Local aH     := AClone(aHerd)
+	Local aN     := {}
+	Local aNomes := {"/Resources", "/MediaBox", "/CropBox", "/Rotate"}
+	Local nI     := 0
+
+	If nNivel > 60 .Or. .Not. ::Objeto(nNum, @cDic, @cDados, @lStm) .Or. ::aMap[nNum + 1] <> 0
+		Return Nil
+	EndIf
+	cKids := JcPmChave(cDic, "/Kids")
+	If cKids == Nil
+		AAdd(::aPgs, {nNum, cDic, aH})
+		// marca para a arvore nao visitar de novo; o numero definitivo vem depois
+		::aMap[nNum + 1] := -1
+		Return Nil
+	EndIf
+	// referencias a nos antigos passam a apontar a arvore nova
+	::aMap[nNum + 1] := 2
+	For nI := 1 To 4
+		cVal := JcPmChave(cDic, aNomes[nI])
+		If cVal <> Nil
+			aH[nI] := cVal
+		EndIf
+	Next nI
+	If .Not. (Left(cKids, 1) == "[")
+		::Objeto(Val(cKids), @cKids, @cDados, @lStm)
+	EndIf
+	aN := JcPmPals(cKids)
+	For nI := 1 To Len(aN) - 2
+		If aN[nI + 2] == "R"
+			::Arvore(Val(aN[nI]), aH, nNivel + 1)
+		EndIf
+	Next nI
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Renumera
+Troca cada "n g R" do texto de um objeto pela referencia nova (textos, nomes e comentarios nao sao mexidos).
+/*/
+Method Renumera( cTxt ) Class PdfMerge
+
+	Local cOut  := ""
+	Local cTp   := ""
+	Local cPal  := ""
+	Local nP    := 1
+	Local nIni  := 0
+	Local nCop  := 1
+	Local nIni1 := 0
+	Local nIni2 := 0
+	Local nNum1 := 0
+	Local nQtd  := 0
+	Local nNum2 := 0
+
+	While .T.
+		cTp := JcPmTok(cTxt, @nP, @nIni)
+		If cTp == ""
+			Exit
+		EndIf
+		cPal := ""
+		If cTp == "w"
+			cPal := SubStr(cTxt, nIni, nP - nIni)
+		EndIf
+		If cPal == "R" .And. nQtd >= 2
+			cOut += SubStr(cTxt, nCop, nIni1 - nCop) + ::NovaRef(nNum1)
+			nCop := nP
+			nQtd := 0
+		ElseIf cTp == "w" .And. JcPmEhInt(cPal)
+			// guarda os dois ultimos inteiros seguidos
+			If nQtd >= 1
+				nIni1 := nIni2
+				nNum1 := nNum2
+			EndIf
+			nIni2 := nIni
+			nNum2 := Val(cPal)
+			nQtd++
+		Else
+			nQtd := 0
+		EndIf
+	EndDo
+	cOut += SubStr(cTxt, nCop)
+
+Return cOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} NovaRef
+Referencia nova do objeto nVelho da origem; na primeira vez ele entra na fila de copia.
+/*/
+Method NovaRef( nVelho ) Class PdfMerge
+
+	If nVelho + 1 > Len(::aXr) .Or. ::aXr[nVelho + 1] == Nil
+		Return "null"
+	EndIf
+	If ::aMap[nVelho + 1] <= 0
+		::nObj++
+		::aMap[nVelho + 1] := ::nObj
+		AAdd(::aFila, nVelho)
+	EndIf
+
+Return cValToChar(::aMap[nVelho + 1]) + " 0 R"
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Grava
+Escreve o objeto nNum na saida e anota a posicao.
+/*/
+Method Grava( nNum, cDic, cDados, lStm ) Class PdfMerge
+
+	Local cCorpo := cDic
+	Local cZip   := ""
+	Local nZip   := 0
+
+	If ValType(::oCifra) == "O"
+		// com senha, cada byte do fluxo custa uma volta do RC4 em ADVPL: fluxo grande sem filtro vai compactado
+		If lStm .And. Len(cDados) >= 512 .And. JcPmChave(cDic, "/Filter") == Nil
+			If Compress(@cZip, @nZip, cDados, Len(cDados)) .And. Len(cZip) > 2 .And. Len(cZip) < Len(cDados) .And. Asc(Left(cZip, 1)) == 120
+				cDados := cZip
+				cDic   := JcPmPoe(JcPmPoe(JcPmSemCh(cDic, "/Length"), "/Length", cValToChar(Len(cDados))), "/Filter", "/FlateDecode")
+			EndIf
+		EndIf
+		cCorpo := ::Protege(nNum, cDic)
+		If lStm
+			cDados := ::oCifra:Bytes(nNum, cDados)
+		EndIf
+	EndIf
+	If nNum > Len(::aOff)
+		ASize(::aOff, nNum + 256)
+	EndIf
+	::aOff[nNum] := ::nPos
+	::Escreve(cValToChar(nNum) + " 0 obj" + Chr(10) + cCorpo + Chr(10))
+	If lStm
+		::Escreve("stream" + Chr(10))
+		::Escreve(cDados)
+		::Escreve(Chr(10) + "endstream" + Chr(10))
+	EndIf
+	::Escreve("endobj" + Chr(10))
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Protege
+Devolve o objeto com cada texto "(...)" ou "<...>" cifrado e regravado em hexadecimal.
+/*/
+Method Protege( nNum, cDic ) Class PdfMerge
+
+	Local cOut := ""
+	Local cTp  := ""
+	Local nP   := 1
+	Local nIni := 0
+	Local nCop := 1
+
+	While .T.
+		cTp := JcPmTok(cDic, @nP, @nIni)
+		If cTp == ""
+			Exit
+		EndIf
+		If cTp == "s" .Or. cTp == "h"
+			cOut += SubStr(cDic, nCop, nIni - nCop) + "<" + JcPmHexa(::oCifra:Bytes(nNum, JcPmBytes(SubStr(cDic, nIni, nP - nIni), cTp))) + ">"
+			nCop := nP
+		EndIf
+	EndDo
+
+Return cOut + SubStr(cDic, nCop)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcPmBytes
+Bytes que um texto do PDF representa: literal "(...)" com os escapes, ou hexadecimal "<...>".
+/*/
+Static Function JcPmBytes(cTok, cTp)
+
+	Local cDig  := "0123456789ABCDEF"
+	Local cMiolo := SubStr(cTok, 2, Len(cTok) - 2)
+	Local cOut  := ""
+	Local cHex  := ""
+	Local cC    := ""
+	Local nI    := 1
+	Local nTam  := Len(cMiolo)
+	Local nOct  := 0
+	Local nQt   := 0
+
+	If cTp == "h"
+		For nI := 1 To nTam
+			cC := Upper(SubStr(cMiolo, nI, 1))
+			If cC $ cDig
+				cHex += cC
+			EndIf
+		Next nI
+		If Mod(Len(cHex), 2) == 1
+			cHex += "0"
+		EndIf
+		For nI := 1 To Len(cHex) Step 2
+			cOut += Chr(((At(SubStr(cHex, nI, 1), cDig) - 1) * 16) + At(SubStr(cHex, nI + 1, 1), cDig) - 1)
+		Next nI
+		Return cOut
+	EndIf
+
+	While nI <= nTam
+		cC := SubStr(cMiolo, nI, 1)
+		If cC == "\"
+			nI++
+			cC := SubStr(cMiolo, nI, 1)
+			If cC $ "01234567"
+				nOct := 0
+				nQt  := 0
+				While nQt < 3 .And. nI <= nTam .And. SubStr(cMiolo, nI, 1) $ "01234567"
+					nOct := (nOct * 8) + Val(SubStr(cMiolo, nI, 1))
+					nI++
+					nQt++
+				EndDo
+				cOut += Chr(Mod(nOct, 256))
+				Loop
+			ElseIf cC == "n"
+				cOut += Chr(10)
+			ElseIf cC == "r"
+				cOut += Chr(13)
+			ElseIf cC == "t"
+				cOut += Chr(9)
+			ElseIf cC == "b"
+				cOut += Chr(8)
+			ElseIf cC == "f"
+				cOut += Chr(12)
+			ElseIf cC == Chr(13)
+				// barra no fim da linha: o texto continua
+				If SubStr(cMiolo, nI + 1, 1) == Chr(10)
+					nI++
+				EndIf
+			ElseIf .Not. (cC == Chr(10))
+				cOut += cC
+			EndIf
+		ElseIf cC == Chr(13)
+			cOut += Chr(10)
+			If SubStr(cMiolo, nI + 1, 1) == Chr(10)
+				nI++
+			EndIf
+		Else
+			cOut += cC
+		EndIf
+		nI++
+	EndDo
+
+Return cOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcPmHexa
+Bytes em hexadecimal.
+/*/
+Static Function JcPmHexa(cBytes)
+
+	Local cDig := "0123456789ABCDEF"
+	Local cRet := ""
+	Local nB   := 0
+	Local nI   := 0
+
+	For nI := 1 To Len(cBytes)
+		nB   := Asc(SubStr(cBytes, nI, 1))
+		cRet += SubStr(cDig, Int(nB / 16) + 1, 1) + SubStr(cDig, Mod(nB, 16) + 1, 1)
+	Next nI
+
+Return cRet
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Escreve
+Grava bytes na saida.
+/*/
+Method Escreve( cBytes ) Class PdfMerge
+
+	If Len(cBytes) > 0
+		If FWrite(::nHnd, cBytes, Len(cBytes)) <> Len(cBytes)
+			::cErro := "falha ao gravar a saida (disco cheio?)"
+		EndIf
+		::nPos += Len(cBytes)
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcPmTok
+Proximo token de um objeto PDF a partir de nPos (que avanca). Devolve o tipo: "<<", ">>", "[", "]", "s" texto, "h" hexa,
+"n" nome, "w" palavra ou "" no fim. nIni recebe onde o token comeca.
+/*/
+Static Function JcPmTok(cTxt, nPos, nIni)
+
+	Local nTam  := Len(cTxt)
+	Local nNiv  := 0
+	Local cC    := ""
+	Local cBr   := Chr(0) + Chr(9) + Chr(10) + Chr(12) + Chr(13) + " "
+	Local cFim  := cBr + "()<>[]{}/%"
+
+	While nPos <= nTam
+		cC := SubStr(cTxt, nPos, 1)
+		If cC $ cBr
+			nPos++
+		ElseIf cC == "%"
+			While nPos <= nTam .And. .Not. (SubStr(cTxt, nPos, 1) $ Chr(10) + Chr(13))
+				nPos++
+			EndDo
+		Else
+			Exit
+		EndIf
+	EndDo
+	nIni := nPos
+	If nPos > nTam
+		Return ""
+	EndIf
+	cC := SubStr(cTxt, nPos, 1)
+	If cC == "<"
+		If SubStr(cTxt, nPos + 1, 1) == "<"
+			nPos += 2
+			Return "<<"
+		EndIf
+		nPos := At(">", cTxt, nPos)
+		If nPos == 0
+			nPos := nTam
+		EndIf
+		nPos++
+		Return "h"
+	ElseIf cC == ">" .And. SubStr(cTxt, nPos + 1, 1) == ">"
+		nPos += 2
+		Return ">>"
+	ElseIf cC == "[" .Or. cC == "]"
+		nPos++
+		Return cC
+	ElseIf cC == "("
+		While nPos <= nTam
+			cC := SubStr(cTxt, nPos, 1)
+			If cC == "\"
+				nPos += 2
+				Loop
+			ElseIf cC == "("
+				nNiv++
+			ElseIf cC == ")"
+				nNiv--
+				If nNiv == 0
+					nPos++
+					Exit
+				EndIf
+			EndIf
+			nPos++
+		EndDo
+		Return "s"
+	EndIf
+	nPos++
+	While nPos <= nTam .And. .Not. (SubStr(cTxt, nPos, 1) $ cFim)
+		nPos++
+	EndDo
+	If cC == "/"
+		Return "n"
+	EndIf
+
+Return "w"
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcPmValor
+Consome um valor inteiro (dicionario, lista, referencia ou token simples) a partir de nPos; nIni recebe o comeco.
+/*/
+Static Function JcPmValor(cTxt, nPos, nIni)
+
+	Local cTp   := JcPmTok(cTxt, @nPos, @nIni)
+	Local nNiv  := 0
+	Local nP2   := 0
+	Local nI2   := 0
+	Local nLix  := 0
+
+	If cTp == "<<" .Or. cTp == "["
+		nNiv := 1
+		While nNiv > 0
+			cTp := JcPmTok(cTxt, @nPos, @nLix)
+			If cTp == ""
+				Exit
+			ElseIf cTp == "<<" .Or. cTp == "["
+				nNiv++
+			ElseIf cTp == ">>" .Or. cTp == "]"
+				nNiv--
+			EndIf
+		EndDo
+	ElseIf cTp == "w" .And. JcPmEhInt(SubStr(cTxt, nIni, nPos - nIni))
+		// "n g R"
+		nP2 := nPos
+		If JcPmTok(cTxt, @nP2, @nI2) == "w" .And. JcPmEhInt(SubStr(cTxt, nI2, nP2 - nI2))
+			If JcPmTok(cTxt, @nP2, @nI2) == "w" .And. SubStr(cTxt, nI2, nP2 - nI2) == "R"
+				nPos := nP2
+			EndIf
+		EndIf
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcPmChave
+Valor (texto) de uma chave do primeiro nivel do dicionario, ou Nil. nIniK e nFimV recebem os limites do par.
+/*/
+Static Function JcPmChave(cDic, cChave, nIniK, nFimV)
+
+	Local nP    := 1
+	Local nIni  := 0
+	Local nIniV := 0
+	Local cNome := ""
+
+	If .Not. (JcPmTok(cDic, @nP, @nIni) == "<<")
+		Return Nil
+	EndIf
+	While JcPmTok(cDic, @nP, @nIni) == "n"
+		cNome := SubStr(cDic, nIni, nP - nIni)
+		nIniK := nIni
+		JcPmValor(cDic, @nP, @nIniV)
+		If cNome == cChave
+			nFimV := nP
+			Return SubStr(cDic, nIniV, nP - nIniV)
+		EndIf
+	EndDo
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcPmSemCh
+Dicionario sem a chave informada.
+/*/
+Static Function JcPmSemCh(cDic, cChave)
+
+	Local nIniK := 0
+	Local nFimV := 0
+
+	If JcPmChave(cDic, cChave, @nIniK, @nFimV) == Nil
+		Return cDic
+	EndIf
+
+Return Left(cDic, nIniK - 1) + SubStr(cDic, nFimV)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcPmPoe
+Acrescenta "chave valor" antes do ">>" final do dicionario.
+/*/
+Static Function JcPmPoe(cDic, cChave, cValor)
+
+	Local nP := RAt(">>", cDic)
+
+	If nP == 0
+		Return cDic
+	EndIf
+
+Return Left(cDic, nP - 1) + " " + cChave + " " + cValor + " >>"
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcPmPals
+Palavras de um trecho (numeros e "R"/"n"/"f"), ignorando colchetes.
+/*/
+Static Function JcPmPals(cTxt)
+
+	Local aRet := {}
+	Local cTp  := ""
+	Local nP   := 1
+	Local nIni := 0
+
+	While .T.
+		cTp := JcPmTok(cTxt, @nP, @nIni)
+		If cTp == ""
+			Exit
+		EndIf
+		If cTp == "w"
+			AAdd(aRet, SubStr(cTxt, nIni, nP - nIni))
+		EndIf
+	EndDo
+
+Return aRet
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcPmEhInt
+So digitos?
+/*/
+Static Function JcPmEhInt(cPal)
+
+	Local nI := 0
+
+	If Len(cPal) == 0
+		Return .F.
+	EndIf
+	For nI := 1 To Len(cPal)
+		If .Not. (SubStr(cPal, nI, 1) $ "0123456789")
+			Return .F.
+		EndIf
+	Next nI
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcPmApara
+Tira brancos de PDF (inclusive quebras de linha) das duas pontas.
+/*/
+Static Function JcPmApara(cTxt)
+
+	Local cBr  := Chr(0) + Chr(9) + Chr(10) + Chr(12) + Chr(13) + " "
+	Local nIni := 1
+	Local nFim := Len(cTxt)
+
+	While nIni <= nFim .And. SubStr(cTxt, nIni, 1) $ cBr
+		nIni++
+	EndDo
+	While nFim >= nIni .And. SubStr(cTxt, nFim, 1) $ cBr
+		nFim--
+	EndDo
+
+Return SubStr(cTxt, nIni, nFim - nIni + 1)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcPmPng
+Desfaz o preditor PNG (1 componente de 8 bits, como nos indices de PDF).
+/*/
+Static Function JcPmPng(cBin, nCols)
+
+	Local aAnt := Array(nCols)
+	Local aAtu := Array(nCols)
+	Local cOut := ""
+	Local cLin := ""
+	Local nP   := 1
+	Local nJ   := 0
+	Local nF   := 0
+	Local nX   := 0
+	Local nA   := 0
+	Local nB   := 0
+	Local nC   := 0
+	Local nPA  := 0
+	Local nPB  := 0
+	Local nPC  := 0
+
+	AFill(aAnt, 0)
+	While nP + nCols <= Len(cBin)
+		nF := Asc(SubStr(cBin, nP, 1))
+		cLin := ""
+		For nJ := 1 To nCols
+			nX := Asc(SubStr(cBin, nP + nJ, 1))
+			nA := 0
+			nC := 0
+			nB := aAnt[nJ]
+			If nJ > 1
+				nA := aAtu[nJ - 1]
+				nC := aAnt[nJ - 1]
+			EndIf
+			If nF == 1
+				nX += nA
+			ElseIf nF == 2
+				nX += nB
+			ElseIf nF == 3
+				nX += Int((nA + nB) / 2)
+			ElseIf nF == 4
+				nPA := Abs(nB - nC)
+				nPB := Abs(nA - nC)
+				nPC := Abs(nA + nB - (2 * nC))
+				If nPA <= nPB .And. nPA <= nPC
+					nX += nA
+				ElseIf nPB <= nPC
+					nX += nB
+				Else
+					nX += nC
+				EndIf
+			EndIf
+			aAtu[nJ] := Mod(nX, 256)
+			cLin += Chr(aAtu[nJ])
+		Next nJ
+		cOut += cLin
+		aAnt := AClone(aAtu)
+		nP += nCols + 1
+	EndDo
+
+Return cOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcPmCamin
+Caminho no formato do servidor: tira o RootPath de um caminho completo do sistema operacional.
+/*/
+Static Function JcPmCamin(cArq)
+
+	Local cRet  := StrTran(cArq, "\", "/")
+	Local cRaiz := StrTran(GetSrvProfString("RootPath", ""), "\", "/")
+
+	If Right(cRaiz, 1) == "/"
+		cRaiz := Left(cRaiz, Len(cRaiz) - 1)
+	EndIf
+	If Len(cRaiz) > 0 .And. Lower(Left(cRet, Len(cRaiz) + 1)) == Lower(cRaiz) + "/"
+		cRet := SubStr(cRet, Len(cRaiz) + 1)
+		// o RootPath costuma terminar em barra: "protheus_data//spool"
+		While "//" $ cRet
+			cRet := StrTran(cRet, "//", "/")
+		EndDo
+	EndIf
+	If .Not. IsSrvUnix()
+		cRet := StrTran(cRet, "/", "\")
+	EndIf
+
+Return cRet
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcPmLeArq
+Conteudo de um arquivo do servidor, ou "".
+/*/
+Static Function JcPmLeArq(cArq)
+
+	Local cCam := JcPmCamin(cArq)
+	Local cBuf := ""
+	Local nH   := FOpen(cCam, 0, , .F.)
+	Local nSz  := 0
+
+	If nH < 0
+		nH := FOpen(cCam, 0)
+	EndIf
+	If nH < 0
+		Return ""
+	EndIf
+	nSz := FSeek(nH, 0, 2)
+	FSeek(nH, 0, 0)
+	cBuf := Space(nSz)
+	FRead(nH, @cBuf, nSz)
+	FClose(nH)
+
+Return cBuf

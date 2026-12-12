@@ -1,0 +1,17 @@
+# Os fontes ADVPL/TLPP ficam em Windows-1252 com CRLF (padrao do compilador Protheus): o Git nao pode converter nada.
+*.prw   -text
+*.tlpp  -text
+*.ch    -text
+*.th    -text
+*.pdf   binary
+*.png   binary
+# Documentacao e ferramentas: texto normal
+*.md    text eol=lf
+*.py    text eol=lf
+*.html  text eol=lf
+
+# Linguagem exibida no GitHub (o linguist nao conhece .tlpp/.prw)
+*.tlpp linguist-language=xBase
+*.prw  linguist-language=xBase
+*.ch   linguist-language=xBase
+src/Pdf/jc.fontedeja.tlpp linguist-generated=true

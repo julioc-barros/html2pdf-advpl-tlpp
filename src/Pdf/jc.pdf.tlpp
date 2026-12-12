@@ -1,0 +1,1485 @@
+/*
+	Html2PDF (ADVPL/TLPP) - conversor de HTML e CSS para PDF 100% em ADVPL/TLPP, sem navegador.
+	Copyright (c) 2026 Julio | juliocbarros339@gmail.com
+	Licenca: MIT com Commons Clause (veja o arquivo LICENSE): uso livre, proibido vender.
+*/
+#include "tlpp-core.th"
+#include "TOTVS.CH"
+#include "jc.h2p.ch"
+
+namespace jc.h2p
+
+/*
+	PDFOUT (jc.h2p): gerador de PDF proprio, 100% ADVPL (sem FWMsPrinter, sem navegador).
+	Escreve PDF 1.4 com as 12 fontes base (Helvetica, Times, Courier em normal, italico, negrito e negrito-italico,
+	codificacao WinAnsi = CP-1252). Helvetica/Times/Courier tem as mesmas larguras de Arial/Times New Roman/Courier New,
+	entao o layout calculado com jc.h2p.Metricas vale tambem no visualizador.
+	Coordenadas de entrada: pt, origem no canto superior esquerdo da pagina, y para baixo (convertidas aqui).
+	Desenha: retangulos (com raio e transparencia), degrade linear (shading axial), segmentos (solido, tracejado,
+	pontilhado), borda arredondada, texto (com espacamento de letras/palavras), imagens JPEG e PNG sem canal alfa,
+	e recorte retangular ou arredondado.
+*/
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} PdfOut
+Escritor de PDF.
+@author Julio | juliocbarros339@gmail.com
+@since 26/11/2026
+/*/
+Class PdfOut
+
+	Public Data nSc As Numeric
+	Public Data oMet  As Object
+	Public Data aPg   As Array
+	Public Data nPg   As Numeric
+	Public Data nW    As Numeric
+	Public Data nH    As Numeric
+	Public Data aImg  As Array
+	Public Data aGs   As Array
+	Public Data cBase As Character
+	Public Data oCc   As Object
+	Public Data aFm   As Array
+	Public Data aFmSt As Array
+	Public Data aUsF  As Array
+
+	Public Method New( oMet ) Constructor
+	Public Method NewPage( nW, nH )
+	Public Method Cmd( cC )
+	Public Method Cor( nClr ) As Character
+	Public Method GsName( nAlpha ) As Character
+	Public Method BeginForm()
+	Public Method EndForm() As Numeric
+	Public Method DrawForm( nFm, nAlpha )
+	Public Method Path( nX, nY, nW, nH, aRad ) As Character
+	Public Method FillRect( nX, nY, nW, nH, nClr, aRad, nAlpha )
+	Public Method Gradient( nX, nY, nW, nH, aRad, aGr )
+	Public Method Line( nX1, nY1, nX2, nY2, nTh, nClr, cEst )
+	Public Method RoundStroke( nX, nY, nW, nH, aRad, nTh, nClr, cEst )
+	Public Method Text( nX, nY, nW, nFace, nSz, nClr, nDec, cTxt, nWs, nRot )
+	Public Method Image( nX, nY, nW, nH, cSrc )
+	Public Method QrCode( nX, nY, nW, nH, cTxt )
+	Public Method Barras( nX, nY, nW, nH, cDef )
+	Public Method ClipBegin( aCl )
+	Public Method ClipOne( aCl ) As Character
+	Public Method ClipEnd( nN )
+	Public Method ToBytes() As Character
+	Public Method Save( cArq ) As Logical
+
+EndClass
+
+Method New( oMet ) Class PdfOut
+
+	::oMet := oMet
+	::aPg  := {}
+	::nPg  := 0
+	::nSc  := 1
+	::nW   := 595.276
+	::nH   := 841.89
+	::aImg := {}
+	::aGs  := {}
+	::cBase := ""
+	::oCc   := JsonObject():New()
+	::aFm   := {}
+	::aFmSt := {}
+	::aUsF  := {}
+
+Return Self
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPdTj
+Texto de fonte de @font-face como lista TJ: depois de cada letra, o ajuste que leva o avanco dela ao pixel inteiro (a mesma
+conta de Metricas:LargTxt).
+/*/
+Static Function JcHtmPdTj(cTxt, oMet, nFace, nSz)
+
+	Local cOut := "["
+	Local cRun := ""
+	Local nI   := 0
+	Local nW   := 0
+	Local nAj  := 0
+	Local nPm  := oMet:PtAvanco(nFace, nSz)
+
+	For nI := 1 To Len(cTxt)
+		cRun += SubStr(cTxt, nI, 1)
+		nW   := oMet:Larg(nFace, Asc(SubStr(cTxt, nI, 1)))
+		nAj  := nW - ((Round((nW * nPm) / 750, 0) * 750) / nSz)
+		If Abs(nAj) >= 0.5
+			cOut += "(" + JcHtmPdE(cRun) + ") " + JcHtmPdN(nAj) + " "
+			cRun := ""
+		EndIf
+	Next nI
+	If Len(cRun) > 0
+		cOut += "(" + JcHtmPdE(cRun) + ")"
+	EndIf
+
+Return cOut + "]"
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPdKr
+Operador de texto das fontes padrao: "(texto) Tj" ou, havendo pares de kerning, a lista TJ com os ajustes (a mesma conta
+de Metricas:LargTxt; no TJ o numero positivo aproxima a letra seguinte).
+@author Julio | juliocbarros339@gmail.com
+@since 10/12/2026
+/*/
+Static Function JcHtmPdKr(cTxt, oMet, nFace)
+
+	Local cOut := ""
+	Local nIni := 1
+	Local nI   := 0
+	Local nK   := 0
+
+	If nFace <= 8
+		For nI := 1 To Len(cTxt) - 1
+			nK := oMet:Kern(nFace, SubStr(cTxt, nI, 1), SubStr(cTxt, nI + 1, 1))
+			If Abs(nK) > 0
+				cOut += "(" + JcHtmPdE(SubStr(cTxt, nIni, nI - nIni + 1)) + ") " + JcHtmPdN(0 - nK) + " "
+				nIni := nI + 1
+			EndIf
+		Next nI
+	EndIf
+	If nIni == 1
+		Return "(" + JcHtmPdE(cTxt) + ") Tj"
+	EndIf
+
+Return "[" + cOut + "(" + JcHtmPdE(SubStr(cTxt, nIni)) + ")] TJ"
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPdN
+Numero para o PDF (ate 3 decimais, sem zeros a direita).
+/*/
+Static Function JcHtmPdN(nV)
+
+	Local cV := cValToChar(Round(nV, 3))
+
+	If cV == "-0"
+		cV := "0"
+	EndIf
+
+Return cV
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPdC
+Cor (inteiro BGR, com ou sem transparencia embutida) para "r g b" (0 a 1).
+/*/
+Static Function JcHtmPdC(nClr)
+
+	Local nC := Mod(Max(nClr, 0), 16777216)
+	Local nR := Mod(nC, 256)
+	Local nG := Mod(Int(nC / 256), 256)
+	Local nB := Int(nC / 65536)
+
+Return JcHtmPdN(nR / 255) + " " + JcHtmPdN(nG / 255) + " " + JcHtmPdN(nB / 255)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPdA
+Opacidade (0 a 1) embutida na cor: int(n / 16777216) / 100; 1 se nao houver.
+/*/
+Static Function JcHtmPdA(nClr)
+
+	Local nK := Int(Max(nClr, 0) / 16777216)
+
+	If nK <= 0
+		Return 1
+	EndIf
+
+Return nK / 100
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPdE
+Escapa um texto para cadeia literal de PDF.
+/*/
+Static Function JcHtmPdE(cT)
+
+	Local cR := StrTran(cT, "\", "\\")
+
+	cR := StrTran(cR, "(", "\(")
+	cR := StrTran(cR, ")", "\)")
+	cR := StrTran(cR, Chr(13), "")
+	cR := StrTran(cR, Chr(10), " ")
+
+Return cR
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} NewPage
+Inicia uma pagina de nW x nH pt.
+/*/
+Method NewPage( nW, nH ) Class PdfOut
+
+	::nW := nW
+	::nH := nH
+	::nPg++
+	AAdd(::aPg, {nW, nH, {}, {}, {}})
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Cmd
+Acrescenta um comando ao conteudo da pagina atual (acumulado em array para evitar realocacao O(n^2)).
+/*/
+Method Cmd( cC ) Class PdfOut
+
+	AAdd(::aPg[::nPg][3], cC)
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Cor
+Componentes de cor RGB (0 a 1) para o PDF; guarda o texto por cor.
+/*/
+Method Cor( nClr ) Class PdfOut
+
+	Local cK := cValToChar(nClr)
+
+	If .Not. ::oCc:hasProperty(cK)
+		::oCc[cK] := JcHtmPdC(nClr)
+	EndIf
+
+Return ::oCc[cK]
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} GsName
+Nome do estado grafico de transparencia para a opacidade nAlpha (registra se novo).
+/*/
+Method GsName( nAlpha ) Class PdfOut
+
+	Local cK := JcHtmPdN(nAlpha)
+	Local nP := AScan(::aGs, cK)
+
+	If nP == 0
+		AAdd(::aGs, cK)
+		nP := Len(::aGs)
+	EndIf
+
+Return "/GS" + cValToChar(nP)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} BeginForm
+Passa a gravar os comandos num formulario (grupo de transparencia) em vez de na pagina; fecha com EndForm.
+/*/
+Method BeginForm() Class PdfOut
+
+	AAdd(::aFmSt, ::aPg[::nPg][3])
+	::aPg[::nPg][3] := {}
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} EndForm
+Fecha o formulario aberto por BeginForm, volta a gravar na pagina e devolve o numero do formulario.
+/*/
+Method EndForm() Class PdfOut
+
+	Local aC := ::aPg[::nPg][3]
+
+	::aPg[::nPg][3] := ::aFmSt[Len(::aFmSt)]
+	ASize(::aFmSt, Len(::aFmSt) - 1)
+	AAdd(::aFm, {::nPg, aC})
+
+Return Len(::aFm)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} DrawForm
+Desenha o formulario nFm como um grupo, com a opacidade nAlpha (o conteudo e composto antes de misturar com a pagina).
+/*/
+Method DrawForm( nFm, nAlpha ) Class PdfOut
+
+	::Cmd("q " + ::GsName(nAlpha) + " gs /Fm" + cValToChar(nFm) + " Do Q")
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Path
+Caminho de retangulo (com cantos arredondados se aRad = {tl, tr, br, bl}) em coordenadas do PDF.
+/*/
+Method Path( nX, nY, nW, nH, aRad ) Class PdfOut
+
+	Local nYb  := ::nH - (nY + nH)
+	Local nK   := 0.5523
+	Local nTl  := 0
+	Local nTr  := 0
+	Local nBr  := 0
+	Local nBl  := 0
+	Local cP   := ""
+
+	If .Not. (ValType(aRad) == "A")
+		Return JcHtmPdN(nX) + " " + JcHtmPdN(nYb) + " " + JcHtmPdN(nW) + " " + JcHtmPdN(nH) + " re"
+	EndIf
+	nTl := Min(Max(aRad[1], 0), Min(nW, nH) / 2)
+	nTr := Min(Max(aRad[2], 0), Min(nW, nH) / 2)
+	nBr := Min(Max(aRad[3], 0), Min(nW, nH) / 2)
+	nBl := Min(Max(aRad[4], 0), Min(nW, nH) / 2)
+	cP := JcHtmPdN(nX + nBl) + " " + JcHtmPdN(nYb) + " m "
+	cP += JcHtmPdN(nX + nW - nBr) + " " + JcHtmPdN(nYb) + " l "
+	cP += JcHtmPdN(nX + nW - (nBr * (1 - nK))) + " " + JcHtmPdN(nYb) + " " + JcHtmPdN(nX + nW) + " " + JcHtmPdN(nYb + (nBr * (1 - nK))) + " " + JcHtmPdN(nX + nW) + " " + JcHtmPdN(nYb + nBr) + " c "
+	cP += JcHtmPdN(nX + nW) + " " + JcHtmPdN(nYb + nH - nTr) + " l "
+	cP += JcHtmPdN(nX + nW) + " " + JcHtmPdN(nYb + nH - (nTr * (1 - nK))) + " " + JcHtmPdN(nX + nW - (nTr * (1 - nK))) + " " + JcHtmPdN(nYb + nH) + " " + JcHtmPdN(nX + nW - nTr) + " " + JcHtmPdN(nYb + nH) + " c "
+	cP += JcHtmPdN(nX + nTl) + " " + JcHtmPdN(nYb + nH) + " l "
+	cP += JcHtmPdN(nX + (nTl * (1 - nK))) + " " + JcHtmPdN(nYb + nH) + " " + JcHtmPdN(nX) + " " + JcHtmPdN(nYb + nH - (nTl * (1 - nK))) + " " + JcHtmPdN(nX) + " " + JcHtmPdN(nYb + nH - nTl) + " c "
+	cP += JcHtmPdN(nX) + " " + JcHtmPdN(nYb + nBl) + " l "
+	cP += JcHtmPdN(nX) + " " + JcHtmPdN(nYb + (nBl * (1 - nK))) + " " + JcHtmPdN(nX + (nBl * (1 - nK))) + " " + JcHtmPdN(nYb) + " " + JcHtmPdN(nX + nBl) + " " + JcHtmPdN(nYb) + " c h"
+
+Return cP
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} FillRect
+Retangulo cheio com cor (e opacidade embutida na cor, multiplicada por nAlpha se informada).
+/*/
+Method FillRect( nX, nY, nW, nH, nClr, aRad, nAlpha ) Class PdfOut
+
+	Local nA := JcHtmPdA(nClr)
+	Local cC := ""
+
+	If nW <= 0 .Or. nH <= 0
+		Return Nil
+	EndIf
+	If ValType(nAlpha) == "N"
+		nA := nA * nAlpha
+	EndIf
+	cC := "q "
+	If nA < 0.995
+		cC += ::GsName(nA) + " gs "
+	EndIf
+	cC += ::Cor(nClr) + " rg " + ::Path(nX, nY, nW, nH, aRad) + " f Q"
+	::Cmd(cC)
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Gradient
+Degrade linear: aGr = {anguloCss, {{cor, posicao 0 a 1}, ...}} dentro da caixa (com raio opcional).
+/*/
+Method Gradient( nX, nY, nW, nH, aRad, aGr ) Class PdfOut
+
+	Local nAng  := aGr[1] * 0.0174533
+	Local nDx   := Sin(nAng)
+	Local nDy   := -Cos(nAng)
+	Local nLen  := Abs(nW * Sin(nAng)) + Abs(nH * Cos(nAng))
+	Local nCx   := nX + (nW / 2)
+	Local nCy   := nY + (nH / 2)
+	Local nX0   := nCx - (nDx * nLen / 2)
+	Local nY0   := nCy - (nDy * nLen / 2)
+	Local nX1   := nCx + (nDx * nLen / 2)
+	Local nY1   := nCy + (nDy * nLen / 2)
+	Local aSt   := {}
+	Local nI    := 0
+	Local cFn   := ""
+	Local cBnd  := ""
+	Local cEnc  := ""
+	Local cFs   := ""
+	Local cSh   := ""
+	Local nSh   := 0
+
+	If nW <= 0 .Or. nH <= 0
+		Return Nil
+	EndIf
+	For nI := 1 To Len(aGr[2])
+		AAdd(aSt, {aGr[2][nI][1], Max(Min(aGr[2][nI][2], 1), 0)})
+	Next nI
+	If aSt[1][2] > 0
+		AAdd(aSt, Nil)
+		AIns(aSt, 1)
+		aSt[1] := {aSt[2][1], 0}
+	EndIf
+	If aSt[Len(aSt)][2] < 1
+		AAdd(aSt, {aSt[Len(aSt)][1], 1})
+	EndIf
+	If Len(aSt) == 2
+		cFn := "<< /FunctionType 2 /Domain [0 1] /C0 [" + ::Cor(aSt[1][1]) + "] /C1 [" + ::Cor(aSt[2][1]) + "] /N 1 >>"
+	Else
+		For nI := 1 To Len(aSt) - 1
+			cFs += "<< /FunctionType 2 /Domain [0 1] /C0 [" + ::Cor(aSt[nI][1]) + "] /C1 [" + ::Cor(aSt[nI + 1][1]) + "] /N 1 >> "
+			cEnc += "0 1 "
+			If nI > 1
+				cBnd += JcHtmPdN(aSt[nI][2]) + " "
+			EndIf
+		Next nI
+		cFn := "<< /FunctionType 3 /Domain [0 1] /Functions [" + cFs + "] /Bounds [" + cBnd + "] /Encode [" + cEnc + "] >>"
+	EndIf
+	cSh := "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [" + JcHtmPdN(nX0) + " " + JcHtmPdN(::nH - nY0) + " " + JcHtmPdN(nX1) + " " + JcHtmPdN(::nH - nY1) + "] /Function " + cFn + " /Extend [true true] >>"
+	AAdd(::aPg[::nPg][5], cSh)
+	nSh := Len(::aPg[::nPg][5])
+	::Cmd("q " + ::Path(nX, nY, nW, nH, aRad) + " W n /Sh" + cValToChar(nSh) + " sh Q")
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Dash
+Padrao de tracejado ("[a b] 0 d") para o estilo e espessura.
+/*/
+Static Function JcHtmPdD(cEst, nTh)
+
+	If cEst == "dashed"
+		Return "[" + JcHtmPdN(Max(nTh * 3, 2)) + " " + JcHtmPdN(Max(nTh * 3, 2)) + "] 0 d "
+	ElseIf cEst == "dotted"
+		Return "[" + JcHtmPdN(Max(nTh, 1)) + " " + JcHtmPdN(Max(nTh * 2, 2)) + "] 0 d "
+	EndIf
+
+Return ""
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Line
+Segmento com espessura nTh pt (solido, tracejado ou pontilhado).
+/*/
+Method Line( nX1, nY1, nX2, nY2, nTh, nClr, cEst ) Class PdfOut
+
+	Local nA := JcHtmPdA(nClr)
+	Local cC := "q "
+
+	If nA < 0.995
+		cC += ::GsName(nA) + " gs "
+	EndIf
+	cC += ::Cor(nClr) + " RG " + JcHtmPdN(Max(nTh, 0.1)) + " w " + JcHtmPdD(cEst, nTh)
+	cC += JcHtmPdN(nX1) + " " + JcHtmPdN(::nH - nY1) + " m " + JcHtmPdN(nX2) + " " + JcHtmPdN(::nH - nY2) + " l S Q"
+	::Cmd(cC)
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} RoundStroke
+Borda uniforme arredondada (a linha fica dentro da caixa, centrada a meia espessura da aresta).
+/*/
+Method RoundStroke( nX, nY, nW, nH, aRad, nTh, nClr, cEst ) Class PdfOut
+
+	Local nA  := JcHtmPdA(nClr)
+	Local nHf := nTh / 2
+	Local aR  := {Max(aRad[1] - nHf, 0), Max(aRad[2] - nHf, 0), Max(aRad[3] - nHf, 0), Max(aRad[4] - nHf, 0)}
+	Local cC  := "q "
+
+	If nA < 0.995
+		cC += ::GsName(nA) + " gs "
+	EndIf
+	cC += ::Cor(nClr) + " RG " + JcHtmPdN(nTh) + " w " + JcHtmPdD(cEst, nTh)
+	cC += ::Path(nX + nHf, nY + nHf, nW - nTh, nH - nTh, aR) + " S Q"
+	::Cmd(cC)
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Text
+Texto com a base em (nX, nY), largura nW (para espacamento de letras/palavras), face 1 a 12, tamanho nSz pt.
+/*/
+Method Text( nX, nY, nW, nFace, nSz, nClr, nDec, cTxt, nWs, nRot ) Class PdfOut
+
+	Local nA   := JcHtmPdA(nClr)
+	Local nNat := ::oMet:LargTxt(cTxt, nFace, nSz)
+	Local cC   := "q "
+	Local nTc  := 0
+
+	If Len(cTxt) == 0
+		Return Nil
+	EndIf
+	If nA < 0.995
+		cC += ::GsName(nA) + " gs "
+	EndIf
+	cC += ::Cor(nClr) + " rg BT /F" + cValToChar(nFace) + " " + JcHtmPdN(nSz) + " Tf "
+	// fonte do HTML: anota para embutir; negrito sintetico = preenchimento mais contorno
+	If nFace > 12
+		If AScan(::aUsF, nFace) == 0
+			AAdd(::aUsF, nFace)
+		EndIf
+		If ::oMet:Ttf(nFace)[2]
+			cC += ::Cor(nClr) + " RG " + JcHtmPdN(nSz / 30) + " w 2 Tr "
+		EndIf
+	EndIf
+	If ValType(nRot) == "N" .And. nRot <> 0
+		If nRot == 90
+			cC += "0 -1 1 0 "
+		ElseIf nRot == 180
+			cC += "-1 0 0 -1 "
+		Else
+			cC += "0 1 -1 0 "
+		EndIf
+		cC += JcHtmPdN(nX) + " " + JcHtmPdN(::nH - nY) + " Tm "
+	Else
+		cC += JcHtmPdN(nX) + " " + JcHtmPdN(::nH - nY) + " Td "
+	EndIf
+	If nWs > 0
+		cC += JcHtmPdN(nWs) + " Tw "
+	ElseIf Abs(nW - nNat) > 0.05 .And. Len(cTxt) > 0
+		nTc := (nW - nNat) / Len(cTxt)
+		cC += JcHtmPdN(nTc) + " Tc "
+	EndIf
+	If nFace > 12
+		cC += JcHtmPdTj(cTxt, ::oMet, nFace, nSz) + " TJ ET"
+	Else
+		cC += JcHtmPdKr(cTxt, ::oMet, nFace) + " ET"
+	EndIf
+	If Mod(nDec, 2) == 1 .And. (ValType(nRot) == "U" .Or. nRot == 0)
+		cC += " " + ::Cor(nClr) + " RG " + JcHtmPdN(Max(nSz / 16, 0.4)) + " w " + JcHtmPdN(nX) + " " + JcHtmPdN(::nH - nY - (nSz * 0.12)) + " m " + JcHtmPdN(nX + nW) + " " + JcHtmPdN(::nH - nY - (nSz * 0.12)) + " l S"
+	EndIf
+	cC += " Q"
+	::Cmd(cC)
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} ClipBegin
+Abre recortes aninhados: aCl = lista de {x, y, w, h, raio} (coordenadas da pagina).
+/*/
+Method ClipBegin( aCl ) Class PdfOut
+
+	Local nI := 0
+	Local cC := ""
+
+	For nI := 1 To Len(aCl)
+		cC += ::ClipOne(aCl[nI])
+	Next nI
+	::Cmd(cC)
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} ClipOne
+Texto PDF que abre um recorte: {x, y, largura, altura, raios}.
+/*/
+Method ClipOne( aCl ) Class PdfOut
+Return "q " + ::Path(aCl[1], aCl[2], aCl[3], aCl[4], aCl[5]) + " W n" + Chr(10)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} ClipEnd
+Fecha nN recortes.
+/*/
+Method ClipEnd( nN ) Class PdfOut
+
+	Local nI := 0
+	Local cC := ""
+
+	For nI := 1 To nN
+		cC += "Q" + Chr(10)
+	Next nI
+	::Cmd(cC)
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPdU
+Inteiro sem sinal big-endian de nBytes bytes em cBin na posicao nPos (1 base).
+/*/
+Static Function JcHtmPdU(cBin, nPos, nBytes)
+
+	Local nV := 0
+	Local nI := 0
+
+	For nI := 0 To nBytes - 1
+		nV := (nV * 256) + Asc(SubStr(cBin, nPos + nI, 1))
+	Next nI
+
+Return nV
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPdI
+Le uma imagem (data:image em base64 ou caminho de arquivo) e devolve a descricao para o PDF:
+{tipo, largura, altura, ColorSpace, extra, dados} ou Nil se o formato nao for suportado (JPEG e PNG sem alfa).
+/*/
+Static Function JcHtmPdI(cSrc, cBase)
+
+	Local cBin := ""
+	Local nP   := 0
+	Local nH   := 0
+	Local nSz  := 0
+	Local oIp  := Nil
+
+	If Lower(Right(cSrc, 4)) == ".jci"
+		// imagem preparada pelo motor nativo (ImgPrep): cor e mascara ja prontas
+		oIp := ImgPrep():New("")
+		Return oIp:Le(cSrc)
+	EndIf
+	If Left(cSrc, 5) == "data:"
+		nP := At("base64,", cSrc)
+		If nP == 0
+			Return Nil
+		EndIf
+		cBin := Decode64(SubStr(cSrc, nP + 7))
+	ElseIf File(cSrc) .Or. File(cBase + cSrc) .Or. File(cBase + Lower(cSrc))
+		If .Not. File(cSrc)
+			If File(cBase + cSrc)
+				cSrc := cBase + cSrc
+			Else
+				cSrc := cBase + Lower(cSrc)
+			EndIf
+		EndIf
+		nH := FOpen(cSrc, 0)
+		If nH < 0
+			Return Nil
+		EndIf
+		nSz := FSeek(nH, 0, 2)
+		FSeek(nH, 0, 0)
+		cBin := Space(nSz)
+		FRead(nH, @cBin, nSz)
+		FClose(nH)
+	Else
+		Return Nil
+	EndIf
+	If Len(cBin) < 12
+		Return Nil
+	EndIf
+	If Asc(SubStr(cBin, 1, 1)) == 255 .And. Asc(SubStr(cBin, 2, 1)) == 216
+		Return JcHtmPdJ(cBin)
+	EndIf
+	If SubStr(cBin, 2, 3) == "PNG"
+		Return JcHtmPdP(cBin)
+	EndIf
+	If Left(cBin, 2) == "BM"
+		Return JcHtmPdB(cBin)
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPdL
+Inteiro little-endian de nBytes bytes em cBin na posicao nPos (1 base), com sinal opcional (4 bytes).
+/*/
+Static Function JcHtmPdL(cBin, nPos, nBytes, lSign)
+
+	Local nV := 0
+	Local nI := 0
+
+	For nI := nBytes - 1 To 0 Step -1
+		nV := (nV * 256) + Asc(SubStr(cBin, nPos + nI, 1))
+	Next nI
+	If lSign .And. nBytes == 4 .And. nV >= 2147483648
+		nV -= 4294967296
+	EndIf
+
+Return nV
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPdB
+BMP sem compressao (1, 4, 8, 24 ou 32 bits) para a imagem do PDF (RGB 8 bits, comprimido se der).
+/*/
+Static Function JcHtmPdB(cBin)
+
+	Local nOff  := JcHtmPdL(cBin, 11, 4, .F.)
+	Local nHdr  := JcHtmPdL(cBin, 15, 4, .F.)
+	Local nW    := JcHtmPdL(cBin, 19, 4, .T.)
+	Local nH    := JcHtmPdL(cBin, 23, 4, .T.)
+	Local nBpp  := JcHtmPdL(cBin, 29, 2, .F.)
+	Local nCmp  := JcHtmPdL(cBin, 31, 4, .F.)
+	Local nTop  := (nH < 0)
+	Local nRb   := 0
+	Local nY    := 0
+	Local nX    := 0
+	Local nSrc  := 0
+	Local nPos  := 0
+	Local nIdx  := 0
+	Local nByte := 0
+	Local aPal  := {}
+	Local nPal  := 0
+	Local nI    := 0
+	Local aRows := {}
+	Local cRow  := ""
+	Local cRaw  := ""
+	Local cZip  := ""
+
+	If nTop
+		nH := -nH
+	EndIf
+	If (nCmp <> 0 .And. nCmp <> 3) .Or. nW <= 0 .Or. nH <= 0 .Or. (nW * nH) > 400000
+		Return Nil
+	EndIf
+	If nBpp == 1 .Or. nBpp == 4 .Or. nBpp == 8
+		nPal := JcHtmPdL(cBin, 47, 4, .F.)
+		If nPal == 0
+			nPal := 2 ^ nBpp
+		EndIf
+		For nI := 0 To nPal - 1
+			nPos := 15 + nHdr + (nI * 4)
+			AAdd(aPal, SubStr(cBin, nPos + 2, 1) + SubStr(cBin, nPos + 1, 1) + SubStr(cBin, nPos, 1))
+		Next nI
+	ElseIf .Not. (nBpp == 24 .Or. nBpp == 32)
+		Return Nil
+	EndIf
+	nRb := Int(((nW * nBpp) + 31) / 32) * 4
+	For nY := 0 To nH - 1
+		If nTop
+			nSrc := nY
+		Else
+			nSrc := nH - 1 - nY
+		EndIf
+		nPos := nOff + (nSrc * nRb) + 1
+		cRow := ""
+		For nX := 0 To nW - 1
+			If nBpp == 24
+				cRow += SubStr(cBin, nPos + (nX * 3) + 2, 1) + SubStr(cBin, nPos + (nX * 3) + 1, 1) + SubStr(cBin, nPos + (nX * 3), 1)
+			ElseIf nBpp == 32
+				cRow += SubStr(cBin, nPos + (nX * 4) + 2, 1) + SubStr(cBin, nPos + (nX * 4) + 1, 1) + SubStr(cBin, nPos + (nX * 4), 1)
+			ElseIf nBpp == 8
+				nIdx := Asc(SubStr(cBin, nPos + nX, 1)) + 1
+				cRow += aPal[Min(nIdx, Len(aPal))]
+			ElseIf nBpp == 4
+				nByte := Asc(SubStr(cBin, nPos + Int(nX / 2), 1))
+				If Mod(nX, 2) == 0
+					nIdx := Int(nByte / 16) + 1
+				Else
+					nIdx := Mod(nByte, 16) + 1
+				EndIf
+				cRow += aPal[Min(nIdx, Len(aPal))]
+			Else
+				nByte := Asc(SubStr(cBin, nPos + Int(nX / 8), 1))
+				nIdx := Mod(Int(nByte / (2 ^ (7 - Mod(nX, 8)))), 2) + 1
+				cRow += aPal[Min(nIdx, Len(aPal))]
+			EndIf
+		Next nX
+		AAdd(aRows, cRow)
+	Next nY
+	cRaw := JcHtmPdJoin(aRows, "")
+	cZip := JcHtmPdZip(cRaw)
+	If Len(cZip) > 0
+		Return {"bmp", nW, nH, "/DeviceRGB", "/Filter /FlateDecode /BitsPerComponent 8", cZip}
+	EndIf
+
+Return {"bmp", nW, nH, "/DeviceRGB", "/BitsPerComponent 8", cRaw}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPdJ
+Descreve um JPEG (procura o marcador SOF).
+/*/
+Static Function JcHtmPdJ(cBin)
+
+	Local nPos := 3
+	Local nMk  := 0
+	Local nLn  := 0
+	Local nCmp := 0
+	Local cCs  := "/DeviceRGB"
+
+	While nPos < Len(cBin)
+		If Asc(SubStr(cBin, nPos, 1)) <> 255
+			nPos++
+			Loop
+		EndIf
+		nMk := Asc(SubStr(cBin, nPos + 1, 1))
+		If nMk == 255
+			nPos++
+			Loop
+		EndIf
+		If nMk == 192 .Or. nMk == 193 .Or. nMk == 194
+			nCmp := Asc(SubStr(cBin, nPos + 9, 1))
+			If nCmp == 1
+				cCs := "/DeviceGray"
+			ElseIf nCmp == 4
+				cCs := "/DeviceCMYK"
+			EndIf
+			Return {"jpg", JcHtmPdU(cBin, nPos + 7, 2), JcHtmPdU(cBin, nPos + 5, 2), cCs, "/Filter /DCTDecode", cBin}
+		EndIf
+		If nMk == 216 .Or. nMk == 217 .Or. (nMk >= 208 .And. nMk <= 215)
+			nPos += 2
+			Loop
+		EndIf
+		nLn := JcHtmPdU(cBin, nPos + 2, 2)
+		nPos += 2 + nLn
+	EndDo
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPdP
+Descreve um PNG sem entrelacamento e sem canal alfa (cinza, RGB ou paleta): os dados comprimidos vao direto ao PDF.
+/*/
+Static Function JcHtmPdP(cBin)
+
+	Local nPos := 9
+	Local nLn  := 0
+	Local cTp  := ""
+	Local nW   := 0
+	Local nH   := 0
+	Local nBd  := 8
+	Local nCt     := 0
+	Local nInterl := 0
+	Local cPl     := ""
+	Local cDt     := ""
+	Local cCs     := ""
+	Local nI      := 0
+	Local cHx     := ""
+	Local nCol    := 1
+
+	While nPos + 8 <= Len(cBin)
+		nLn := JcHtmPdU(cBin, nPos, 4)
+		cTp := SubStr(cBin, nPos + 4, 4)
+		If cTp == "IHDR"
+			nW      := JcHtmPdU(cBin, nPos + 8, 4)
+			nH      := JcHtmPdU(cBin, nPos + 12, 4)
+			nBd     := Asc(SubStr(cBin, nPos + 16, 1))
+			nCt     := Asc(SubStr(cBin, nPos + 17, 1))
+			nInterl := Asc(SubStr(cBin, nPos + 20, 1))
+		ElseIf cTp == "PLTE"
+			cPl := SubStr(cBin, nPos + 8, nLn)
+		ElseIf cTp == "IDAT"
+			cDt += SubStr(cBin, nPos + 8, nLn)
+		ElseIf cTp == "IEND"
+			Exit
+		EndIf
+		nPos += 12 + nLn
+	EndDo
+	If nW == 0 .Or. nH == 0 .Or. nInterl <> 0 .Or. Len(cDt) == 0
+		Return Nil
+	EndIf
+	If nCt == 4 .Or. nCt == 6
+		Return JcHtmPdPA(nW, nH, nBd, nCt, cDt)
+	EndIf
+	If nCt == 0
+		cCs  := "/DeviceGray"
+		nCol := 1
+	ElseIf nCt == 2
+		cCs  := "/DeviceRGB"
+		nCol := 3
+	ElseIf nCt == 3
+		If Len(cPl) == 0
+			Return Nil
+		EndIf
+		cHx := ""
+		For nI := 1 To Len(cPl)
+			cHx += JcHtmPdH(Asc(SubStr(cPl, nI, 1)))
+		Next nI
+		cCs  := "[/Indexed /DeviceRGB " + cValToChar(Int(Len(cPl) / 3) - 1) + " <" + cHx + ">]"
+		nCol := 1
+	Else
+		Return Nil
+	EndIf
+
+Return {"png", nW, nH, cCs, "/Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors " + cValToChar(nCol) + " /BitsPerComponent " + cValToChar(nBd) + " /Columns " + cValToChar(nW) + " >> /BitsPerComponent " + cValToChar(nBd), cDt}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPdH
+Byte para dois digitos hexadecimais.
+/*/
+Static Function JcHtmPdH(nB)
+
+	Local cD := "0123456789ABCDEF"
+
+Return SubStr(cD, Int(nB / 16) + 1, 1) + SubStr(cD, Mod(nB, 16) + 1, 1)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Image
+Imagem na caixa (nX, nY, nW, nH). Origem sem suporte (formato, alfa) nao desenha nada.
+/*/
+Method Image( nX, nY, nW, nH, cSrc ) Class PdfOut
+
+	Local nP  := 0
+	Local nI  := 0
+	Local aIm := Nil
+
+	For nI := 1 To Len(::aImg)
+		If ::aImg[nI][1] == cSrc
+			nP := nI
+			Exit
+		EndIf
+	Next nI
+	If nP == 0
+		If Left(cSrc, 5) == "FLT0;" .Or. Left(cSrc, 5) == "FLT1;"
+			aIm := JcHtmPdFl(JcHtmPdI(SubStr(cSrc, 6), ::cBase), SubStr(cSrc, 4, 1) == "1")
+		Else
+			aIm := JcHtmPdI(cSrc, ::cBase)
+		EndIf
+		If ValType(aIm) == "A"
+			AAdd(::aImg, {cSrc, aIm})
+		Else
+			AAdd(::aImg, {cSrc, Nil})
+		EndIf
+		nP := Len(::aImg)
+	EndIf
+	If .Not. (ValType(::aImg[nP][2]) == "A") .Or. nW <= 0 .Or. nH <= 0
+		Return Nil
+	EndIf
+	AAdd(::aPg[::nPg][4], nP)
+	::Cmd("q " + JcHtmPdN(nW) + " 0 0 " + JcHtmPdN(nH) + " " + JcHtmPdN(nX) + " " + JcHtmPdN(::nH - (nY + nH)) + " cm /Im" + cValToChar(nP) + " Do Q")
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPdFl
+Imagem de uma cor so (filter: brightness(0) [invert(1)]): mesma mascara de transparencia, cor preta ou branca.
+/*/
+Static Function JcHtmPdFl(aIm, lBranco)
+
+	Local cCor := ""
+	Local cZip := ""
+	Local cEx  := "/BitsPerComponent 8"
+	Local nTom := 0
+
+	If .Not. (ValType(aIm) == "A")
+		Return Nil
+	EndIf
+	If lBranco
+		nTom := 255
+	EndIf
+	cCor := Replicate(Chr(nTom), aIm[2] * aIm[3])
+	cZip := JcHtmPdZip(cCor)
+	If Len(cZip) > 0
+		cCor := cZip
+		cEx  := "/Filter /FlateDecode /BitsPerComponent 8"
+	EndIf
+	If aIm[1] == "pnga"
+		Return {"pnga", aIm[2], aIm[3], "/DeviceGray", cEx, cCor, aIm[7], aIm[8]}
+	EndIf
+
+Return {"png", aIm[2], aIm[3], "/DeviceGray", cEx, cCor}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} QrCode
+QR Code (correcao M) para o texto cTxt dentro da caixa, com area de silencio de 4 modulos. Preto sobre o fundo da caixa.
+Com o prefixo "QRN;" nao ha area de silencio: os modulos ocupam a caixa toda, como a imagem do qrcode.js.
+/*/
+Method QrCode( nX, nY, nW, nH, cTxt ) Class PdfOut
+
+	Local oQ   := Nil
+	Local aMt  := Nil
+	Local nN   := 0
+	Local nTot := 0
+	Local nS   := 0
+	Local nX0  := 0
+	Local nY0  := 0
+	Local nR   := 0
+	Local nC   := 0
+	Local nC0  := 0
+	Local cP   := ""
+	Local nQz  := 4
+	Local cDad := cTxt
+
+	If Left(cTxt, 4) == "BAR;"
+		::Barras(nX, nY, nW, nH, cTxt)
+		Return Nil
+	EndIf
+	If Left(cTxt, 4) == "QRN;"
+		nQz  := 0
+		cDad := SubStr(cTxt, 5)
+	EndIf
+	oQ  := QrEnc():New()
+	aMt := oQ:Encode(cDad)
+	If .Not. (ValType(aMt) == "A") .Or. nW <= 0 .Or. nH <= 0
+		Return Nil
+	EndIf
+	nN   := Len(aMt)
+	nTot := nN + (2 * nQz)
+	nS   := Min(nW, nH) / nTot
+	nX0  := nX + ((nW - (nS * nTot)) / 2) + (nQz * nS)
+	nY0  := nY + ((nH - (nS * nTot)) / 2) + (nQz * nS)
+	For nR := 1 To nN
+		nC := 1
+		While nC <= nN
+			If aMt[nR][nC] == 1
+				nC0 := nC
+				While nC <= nN .And. aMt[nR][nC] == 1
+					nC++
+				EndDo
+				cP += JcHtmPdN(nX0 + ((nC0 - 1) * nS)) + " " + JcHtmPdN(::nH - (nY0 + (nR * nS))) + " " + JcHtmPdN((nC - nC0) * nS) + " " + JcHtmPdN(nS) + " re "
+			Else
+				nC++
+			EndIf
+		EndDo
+	Next nR
+	::Cmd("q 0 0 0 rg " + cP + "f Q")
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Barras
+Codigo de barras (desenho "BAR;..." montado no parser, medidas em px) ajustado a caixa sem distorcer, como o svg.
+/*/
+Method Barras( nX, nY, nW, nH, cDef ) Class PdfOut
+
+	Local aD   := StrTokArr(cDef, ";")
+	Local aTm  := {}
+	Local cMod := ""
+	Local nPas := 0
+	Local nAlt := 0
+	Local nS   := 0
+	Local nX0  := 0
+	Local nY0  := 0
+	Local nI   := 1
+	Local nI0  := 0
+	Local cP   := ""
+
+	If Len(aD) < 10 .Or. nW <= 0 .Or. nH <= 0
+		Return Nil
+	EndIf
+	aTm := {Val(aD[9]), Val(aD[10])}
+	If aTm[1] <= 0 .Or. aTm[2] <= 0
+		Return Nil
+	EndIf
+	cMod := aD[2]
+	nS   := Min(nW / aTm[1], nH / aTm[2])
+	nPas := Val(aD[3]) * nS
+	nAlt := Val(aD[4]) * nS
+	nX0  := nX + ((nW - (aTm[1] * nS)) / 2) + (Val(aD[5]) * nS)
+	nY0  := nY + ((nH - (aTm[2] * nS)) / 2) + (Val(aD[6]) * nS)
+	While nI <= Len(cMod)
+		If SubStr(cMod, nI, 1) == "1"
+			nI0 := nI
+			While nI <= Len(cMod) .And. SubStr(cMod, nI, 1) == "1"
+				nI++
+			EndDo
+			cP += JcHtmPdN(nX0 + ((nI0 - 1) * nPas)) + " " + JcHtmPdN(::nH - (nY0 + nAlt)) + " " + JcHtmPdN((nI - nI0) * nPas) + " " + JcHtmPdN(nAlt) + " re "
+		Else
+			nI++
+		EndIf
+	EndDo
+	::Cmd("q 0 0 0 rg " + cP + "f Q")
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPdJoin
+Concatena array de strings em blocos de 64 itens (tempo linear O(n), evita realocacao quadratica).
+/*/
+Static Function JcHtmPdJoin(aItens, cSep)
+
+	Local nTot  := Len(aItens)
+	Local nI    := 0
+	Local cBlk  := ""
+	Local aBlks := {}
+	Local cRes  := ""
+
+	If nTot == 0
+		Return ""
+	EndIf
+	For nI := 1 To nTot
+		cBlk += aItens[nI] + cSep
+		If Mod(nI, 64) == 0
+			AAdd(aBlks, cBlk)
+			cBlk := ""
+		EndIf
+	Next nI
+	If Len(cBlk) > 0
+		AAdd(aBlks, cBlk)
+	EndIf
+	For nI := 1 To Len(aBlks)
+		cRes += aBlks[nI]
+	Next nI
+
+Return cRes
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPdZip
+Comprime cRaw em formato zlib (RFC 1950, cabecalho 0x78) para /Filter /FlateDecode. Devolve "" se indisponivel.
+/*/
+Static Function JcHtmPdZip(cRaw)
+
+	Local cZip := ""
+	Local nZip := 0
+
+	If Len(cRaw) < 64
+		Return ""
+	EndIf
+	If Compress(@cZip, @nZip, cRaw, Len(cRaw)) .And. Len(cZip) > 2 .And. Len(cZip) < Len(cRaw)
+		If Asc(Left(cZip, 1)) == 120
+			Return cZip
+		EndIf
+	EndIf
+
+Return ""
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPdPaeth
+Preditor Paeth do filtro PNG (RFC 2083).
+/*/
+Static Function JcHtmPdPaeth(nA, nB, nC)
+
+	Local nP  := nA + nB - nC
+	Local nPa := Abs(nP - nA)
+	Local nPb := Abs(nP - nB)
+	Local nPc := Abs(nP - nC)
+
+	If nPa <= nPb .And. nPa <= nPc
+		Return nA
+	ElseIf nPb <= nPc
+		Return nB
+	EndIf
+
+Return nC
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPdPA
+Decodifica PNG 8-bit com canal alfa (colorType 4 GrayA ou 6 RGBA) separando cor e mascara /SMask. Custa ~23 microssegundos por
+pixel (laco em ADVPL): acima de 160 mil pixels (ex.: 5000 x 600) a imagem nao e desenhada (Nil), para nao prender a requisicao
+por um minuto; use JPEG, PNG sem transparencia ou uma imagem menor.
+/*/
+Static Function JcHtmPdPA(nW, nH, nBd, nCt, cDt)
+
+	Local cRaw    := ""
+	Local nRaw    := 0
+	Local nBpp    := 4
+	Local nColorB := 3
+	Local nRowLen := 0
+	Local nPos    := 1
+	Local nY      := 0
+	Local nX      := 0
+	Local nFlt    := 0
+	Local aPrev   := {}
+	Local aCurr   := {}
+	Local nVal    := 0
+	Local nA      := 0
+	Local nB      := 0
+	Local nC      := 0
+	Local aClrRow := {}
+	Local aAlpRow := {}
+	Local cClrLn  := ""
+	Local cAlpLn  := ""
+	Local cClrBin := ""
+	Local cAlpBin := ""
+	Local cClrZip := ""
+	Local cAlpZip := ""
+	Local cCs     := "/DeviceRGB"
+
+	If nW * nH > 160000
+		Return Nil
+	EndIf
+
+	If nBd <> 8
+		Return Nil
+	EndIf
+	If nCt == 4
+		nBpp    := 2
+		nColorB := 1
+		cCs     := "/DeviceGray"
+	EndIf
+	nRowLen := nW * nBpp
+	nRaw := nH * (nRowLen + 1)
+	If .Not. Uncompress(@cRaw, @nRaw, cDt, Len(cDt)) .Or. Len(cRaw) < (nH * (nRowLen + 1))
+		Return Nil
+	EndIf
+	aPrev := Array(nRowLen)
+	AFill(aPrev, 0)
+
+	For nY := 1 To nH
+		nFlt := Asc(SubStr(cRaw, nPos, 1))
+		nPos++
+		aCurr  := Array(nRowLen)
+		cClrLn := ""
+		cAlpLn := ""
+		For nX := 1 To nRowLen
+			nVal := Asc(SubStr(cRaw, nPos, 1))
+			nPos++
+			nA := 0
+			If nX > nBpp
+				nA := aCurr[nX - nBpp]
+			EndIf
+			nB := aPrev[nX]
+			nC := 0
+			If nX > nBpp
+				nC := aPrev[nX - nBpp]
+			EndIf
+			If nFlt == 1
+				nVal := Mod(nVal + nA, 256)
+			ElseIf nFlt == 2
+				nVal := Mod(nVal + nB, 256)
+			ElseIf nFlt == 3
+				nVal := Mod(nVal + Int((nA + nB) / 2), 256)
+			ElseIf nFlt == 4
+				nVal := Mod(nVal + JcHtmPdPaeth(nA, nB, nC), 256)
+			EndIf
+			aCurr[nX] := nVal
+			If Mod(nX - 1, nBpp) < nColorB
+				cClrLn += Chr(nVal)
+			Else
+				cAlpLn += Chr(nVal)
+			EndIf
+		Next nX
+		aPrev := aCurr
+		AAdd(aClrRow, cClrLn)
+		AAdd(aAlpRow, cAlpLn)
+	Next nY
+
+	cClrBin := JcHtmPdJoin(aClrRow, "")
+	cAlpBin := JcHtmPdJoin(aAlpRow, "")
+	cClrZip := JcHtmPdZip(cClrBin)
+	cAlpZip := JcHtmPdZip(cAlpBin)
+	If Len(cClrZip) > 0 .And. Len(cAlpZip) > 0
+		Return {"pnga", nW, nH, cCs, "/Filter /FlateDecode /BitsPerComponent 8", cClrZip, cAlpZip, "/Filter /FlateDecode /BitsPerComponent 8"}
+	EndIf
+
+Return {"pnga", nW, nH, cCs, "/BitsPerComponent 8", cClrBin, cAlpBin, "/BitsPerComponent 8"}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} ToBytes
+Monta o arquivo PDF 1.4 100% em memoria (ideal para REST, Linux e Windows, sem I/O de disco).
+Comprime streams de pagina com /Filter /FlateDecode quando Compress() estiver disponivel.
+/*/
+Method ToBytes() Class PdfOut
+
+	Local aBuf    := {}
+	Local aOff    := {}
+	Local nPos    := 0
+	Local nI      := 0
+	Local nJ      := 0
+	Local cOut    := ""
+	Local aNm     := {"Helvetica", "Helvetica-Oblique", "Helvetica-Bold", "Helvetica-BoldOblique", "Times-Roman", "Times-Italic", "Times-Bold", "Times-BoldItalic", "Courier", "Courier-Oblique", "Courier-Bold", "Courier-BoldOblique"}
+	Local nImg0   := 15
+	Local aImgObj := {}
+	Local aSmkObj := {}
+	Local nNext   := nImg0
+	Local nPg0    := 0
+	Local cKids   := ""
+	Local cFnt    := ""
+	Local cGs     := ""
+	Local cXo     := ""
+	Local cSh     := ""
+	Local aIm     := {}
+	Local nObj    := 0
+	Local nSmk    := 0
+	Local aPage   := {}
+	Local cCont   := ""
+	Local cZip    := ""
+	Local nXref   := 0
+	Local nTot    := 0
+	Local nFm0    := 0
+	Local aPgRes  := {}
+	Local aFmP    := {}
+	Local aTt     := {}
+	Local aTtF    := {}
+	Local oTt     := Nil
+	Local cWd     := ""
+
+	// fontes do HTML usadas: cada arquivo entra uma vez (3 objetos), mesmo que sirva a duas faces
+	For nI := 1 To Len(::aUsF)
+		oTt  := ::oMet:Ttf(::aUsF[nI])[1]
+		nObj := 0
+		For nJ := 1 To Len(aTt)
+			If aTt[nJ]:cNome == oTt:cNome
+				nObj := nJ
+				Exit
+			EndIf
+		Next nJ
+		If nObj == 0
+			AAdd(aTt, oTt)
+			nObj := Len(aTt)
+		EndIf
+		AAdd(aTtF, nObj)
+	Next nI
+	nNext := nImg0 + (Len(aTt) * 3)
+
+	For nI := 1 To Len(::aImg)
+		AAdd(aImgObj, nNext)
+		nNext++
+		aIm := ::aImg[nI][2]
+		If ValType(aIm) == "A" .And. aIm[1] == "pnga"
+			AAdd(aSmkObj, nNext)
+			nNext++
+		Else
+			AAdd(aSmkObj, 0)
+		EndIf
+	Next nI
+
+	nPg0 := nNext
+	nFm0 := nPg0 + (::nPg * 2)
+	nTot := nPg0 + (::nPg * 2) - 1 + Len(::aFm)
+	aPgRes := Array(::nPg)
+	aOff := Array(nTot)
+
+	cOut := "%PDF-1.4" + Chr(10) + "%" + Chr(226) + Chr(227) + Chr(207) + Chr(211) + Chr(10)
+	AAdd(aBuf, cOut)
+	nPos := Len(cOut)
+
+	For nI := 1 To ::nPg
+		cKids += cValToChar(nPg0 + ((nI - 1) * 2)) + " 0 R "
+	Next nI
+	aOff[1] := nPos
+	cOut := "1 0 obj" + Chr(10) + "<< /Type /Catalog /Pages 2 0 R >>" + Chr(10) + "endobj" + Chr(10)
+	AAdd(aBuf, cOut)
+	nPos += Len(cOut)
+	aOff[2] := nPos
+	cOut := "2 0 obj" + Chr(10) + "<< /Type /Pages /Kids [" + cKids + "] /Count " + cValToChar(::nPg) + " >>" + Chr(10) + "endobj" + Chr(10)
+	AAdd(aBuf, cOut)
+	nPos += Len(cOut)
+
+	For nI := 1 To 12
+		aOff[2 + nI] := nPos
+		cOut := cValToChar(2 + nI) + " 0 obj" + Chr(10) + "<< /Type /Font /Subtype /Type1 /BaseFont /" + aNm[nI] + " /Encoding /WinAnsiEncoding >>" + Chr(10) + "endobj" + Chr(10)
+		AAdd(aBuf, cOut)
+		nPos += Len(cOut)
+	Next nI
+
+	For nI := 1 To Len(aTt)
+		oTt  := aTt[nI]
+		nObj := nImg0 + ((nI - 1) * 3)
+		cWd  := ""
+		For nJ := 1 To 224
+			cWd += JcHtmPdN(oTt:aW[nJ]) + " "
+		Next nJ
+		aOff[nObj] := nPos
+		cOut := cValToChar(nObj) + " 0 obj" + Chr(10) + "<< /Type /Font /Subtype /TrueType /BaseFont /" + oTt:cNome + " /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 255 /Widths [" + cWd + "] /FontDescriptor " + cValToChar(nObj + 1) + " 0 R >>" + Chr(10) + "endobj" + Chr(10)
+		AAdd(aBuf, cOut)
+		nPos += Len(cOut)
+		aOff[nObj + 1] := nPos
+		cOut := cValToChar(nObj + 1) + " 0 obj" + Chr(10) + "<< /Type /FontDescriptor /FontName /" + oTt:cNome + " /Flags 32 /FontBBox [" + JcHtmPdN(oTt:aBox[1]) + " " + JcHtmPdN(oTt:aBox[2]) + " " + JcHtmPdN(oTt:aBox[3]) + " " + JcHtmPdN(oTt:aBox[4]) + "] /ItalicAngle " + JcHtmPdN(oTt:nAng) + " /Ascent " + JcHtmPdN(oTt:nAsc) + " /Descent " + JcHtmPdN(0 - oTt:nDesc) + " /CapHeight " + JcHtmPdN(oTt:nCap) + " /StemV 80 /FontFile2 " + cValToChar(nObj + 2) + " 0 R >>" + Chr(10) + "endobj" + Chr(10)
+		AAdd(aBuf, cOut)
+		nPos += Len(cOut)
+		aOff[nObj + 2] := nPos
+		cZip := JcHtmPdZip(oTt:cBin)
+		If Len(cZip) > 0
+			cOut := cValToChar(nObj + 2) + " 0 obj" + Chr(10) + "<< /Filter /FlateDecode /Length " + cValToChar(Len(cZip)) + " /Length1 " + cValToChar(Len(oTt:cBin)) + " >>" + Chr(10) + "stream" + Chr(10)
+		Else
+			cZip := oTt:cBin
+			cOut := cValToChar(nObj + 2) + " 0 obj" + Chr(10) + "<< /Length " + cValToChar(Len(cZip)) + " /Length1 " + cValToChar(Len(cZip)) + " >>" + Chr(10) + "stream" + Chr(10)
+		EndIf
+		AAdd(aBuf, cOut)
+		AAdd(aBuf, cZip)
+		nPos += Len(cOut) + Len(cZip)
+		cOut := Chr(10) + "endstream" + Chr(10) + "endobj" + Chr(10)
+		AAdd(aBuf, cOut)
+		nPos += Len(cOut)
+	Next nI
+
+	For nI := 1 To Len(::aImg)
+		nObj := aImgObj[nI]
+		nSmk := aSmkObj[nI]
+		aOff[nObj] := nPos
+		aIm := ::aImg[nI][2]
+		If ValType(aIm) == "A"
+			cOut := cValToChar(nObj) + " 0 obj" + Chr(10) + "<< /Type /XObject /Subtype /Image /Width " + cValToChar(aIm[2]) + " /Height " + cValToChar(aIm[3]) + " /ColorSpace " + aIm[4] + " "
+			If aIm[1] == "jpg"
+				cOut += "/BitsPerComponent 8 "
+			EndIf
+			If nSmk > 0
+				cOut += "/SMask " + cValToChar(nSmk) + " 0 R "
+			EndIf
+			cOut += aIm[5] + " /Length " + cValToChar(Len(aIm[6])) + " >>" + Chr(10) + "stream" + Chr(10)
+			AAdd(aBuf, cOut)
+			AAdd(aBuf, aIm[6])
+			nPos += Len(cOut) + Len(aIm[6])
+			cOut := Chr(10) + "endstream" + Chr(10) + "endobj" + Chr(10)
+			AAdd(aBuf, cOut)
+			nPos += Len(cOut)
+			If nSmk > 0
+				aOff[nSmk] := nPos
+				cOut := cValToChar(nSmk) + " 0 obj" + Chr(10) + "<< /Type /XObject /Subtype /Image /Width " + cValToChar(aIm[2]) + " /Height " + cValToChar(aIm[3]) + " /ColorSpace /DeviceGray " + aIm[8] + " /Length " + cValToChar(Len(aIm[7])) + " >>" + Chr(10) + "stream" + Chr(10)
+				AAdd(aBuf, cOut)
+				AAdd(aBuf, aIm[7])
+				nPos += Len(cOut) + Len(aIm[7])
+				cOut := Chr(10) + "endstream" + Chr(10) + "endobj" + Chr(10)
+				AAdd(aBuf, cOut)
+				nPos += Len(cOut)
+			EndIf
+		Else
+			cOut := cValToChar(nObj) + " 0 obj" + Chr(10) + "null" + Chr(10) + "endobj" + Chr(10)
+			AAdd(aBuf, cOut)
+			nPos += Len(cOut)
+		EndIf
+	Next nI
+
+	For nI := 1 To Len(::aGs)
+		cGs += "/GS" + cValToChar(nI) + " << /Type /ExtGState /ca " + ::aGs[nI] + " /CA " + ::aGs[nI] + " >> "
+	Next nI
+	For nI := 1 To 12
+		cFnt += "/F" + cValToChar(nI) + " " + cValToChar(2 + nI) + " 0 R "
+	Next nI
+	For nI := 1 To Len(::aUsF)
+		cFnt += "/F" + cValToChar(::aUsF[nI]) + " " + cValToChar(nImg0 + ((aTtF[nI] - 1) * 3)) + " 0 R "
+	Next nI
+
+	For nI := 1 To ::nPg
+		aPage := ::aPg[nI]
+		cXo := ""
+		For nJ := 1 To Len(aPage[4])
+			If AScan(aPage[4], aPage[4][nJ]) == nJ
+				cXo += "/Im" + cValToChar(aPage[4][nJ]) + " " + cValToChar(aImgObj[aPage[4][nJ]]) + " 0 R "
+			EndIf
+		Next nJ
+		For nJ := 1 To Len(::aFm)
+			If ::aFm[nJ][1] == nI
+				cXo += "/Fm" + cValToChar(nJ) + " " + cValToChar(nFm0 + nJ - 1) + " 0 R "
+			EndIf
+		Next nJ
+		cSh := ""
+		For nJ := 1 To Len(aPage[5])
+			cSh += "/Sh" + cValToChar(nJ) + " " + aPage[5][nJ] + " "
+		Next nJ
+		aPgRes[nI] := {cXo, cSh}
+		nObj := nPg0 + ((nI - 1) * 2)
+		aOff[nObj] := nPos
+		cOut := cValToChar(nObj) + " 0 obj" + Chr(10) + "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + JcHtmPdN(aPage[1] * ::nSc) + " " + JcHtmPdN(aPage[2] * ::nSc) + "] /Contents " + cValToChar(nObj + 1) + " 0 R /Resources << /Font << " + cFnt + ">> "
+		If Len(cXo) > 0
+			cOut += "/XObject << " + cXo + ">> "
+		EndIf
+		If Len(cGs) > 0
+			cOut += "/ExtGState << " + cGs + ">> "
+		EndIf
+		If Len(cSh) > 0
+			cOut += "/Shading << " + cSh + ">> "
+		EndIf
+		cOut += ">> >>" + Chr(10) + "endobj" + Chr(10)
+		AAdd(aBuf, cOut)
+		nPos += Len(cOut)
+		aOff[nObj + 1] := nPos
+		cCont := JcHtmPdJoin(aPage[3], Chr(10))
+		If ::nSc < 0.9999
+			// pagina desenhada no espaco do layout (maior) e reduzida para caber
+			cCont := AllTrim(Str(::nSc, 12, 6)) + " 0 0 " + AllTrim(Str(::nSc, 12, 6)) + " 0 0 cm" + Chr(10) + cCont
+		EndIf
+		cZip  := JcHtmPdZip(cCont)
+		If Len(cZip) > 0
+			cOut := cValToChar(nObj + 1) + " 0 obj" + Chr(10) + "<< /Filter /FlateDecode /Length " + cValToChar(Len(cZip)) + " >>" + Chr(10) + "stream" + Chr(10)
+			AAdd(aBuf, cOut)
+			AAdd(aBuf, cZip)
+			nPos += Len(cOut) + Len(cZip)
+			cOut := Chr(10) + "endstream" + Chr(10) + "endobj" + Chr(10)
+		Else
+			cOut := cValToChar(nObj + 1) + " 0 obj" + Chr(10) + "<< /Length " + cValToChar(Len(cCont)) + " >>" + Chr(10) + "stream" + Chr(10)
+			AAdd(aBuf, cOut)
+			AAdd(aBuf, cCont)
+			nPos += Len(cOut) + Len(cCont)
+			cOut := "endstream" + Chr(10) + "endobj" + Chr(10)
+		EndIf
+		AAdd(aBuf, cOut)
+		nPos += Len(cOut)
+	Next nI
+
+	// formularios (grupos de transparencia): usam os recursos da pagina em que sao desenhados
+	For nI := 1 To Len(::aFm)
+		aFmP  := ::aPg[::aFm[nI][1]]
+		nObj  := nFm0 + nI - 1
+		aOff[nObj] := nPos
+		cCont := JcHtmPdJoin(::aFm[nI][2], Chr(10))
+		cZip  := JcHtmPdZip(cCont)
+		cOut  := cValToChar(nObj) + " 0 obj" + Chr(10) + "<< /Type /XObject /Subtype /Form /BBox [0 0 " + JcHtmPdN(aFmP[1]) + " " + JcHtmPdN(aFmP[2]) + "] /Group << /S /Transparency /I true >> /Resources << /Font << " + cFnt + ">> "
+		If Len(aPgRes[::aFm[nI][1]][1]) > 0
+			cOut += "/XObject << " + aPgRes[::aFm[nI][1]][1] + ">> "
+		EndIf
+		If Len(cGs) > 0
+			cOut += "/ExtGState << " + cGs + ">> "
+		EndIf
+		If Len(aPgRes[::aFm[nI][1]][2]) > 0
+			cOut += "/Shading << " + aPgRes[::aFm[nI][1]][2] + ">> "
+		EndIf
+		If Len(cZip) > 0
+			cOut += ">> /Filter /FlateDecode /Length " + cValToChar(Len(cZip)) + " >>" + Chr(10) + "stream" + Chr(10)
+			AAdd(aBuf, cOut)
+			AAdd(aBuf, cZip)
+			nPos += Len(cOut) + Len(cZip)
+			cOut := Chr(10) + "endstream" + Chr(10) + "endobj" + Chr(10)
+		Else
+			cOut += ">> /Length " + cValToChar(Len(cCont)) + " >>" + Chr(10) + "stream" + Chr(10)
+			AAdd(aBuf, cOut)
+			AAdd(aBuf, cCont)
+			nPos += Len(cOut) + Len(cCont)
+			cOut := "endstream" + Chr(10) + "endobj" + Chr(10)
+		EndIf
+		AAdd(aBuf, cOut)
+		nPos += Len(cOut)
+	Next nI
+
+	nXref := nPos
+	cOut := "xref" + Chr(10) + "0 " + cValToChar(nTot + 1) + Chr(10) + "0000000000 65535 f " + Chr(10)
+	For nI := 1 To nTot
+		cOut += StrZero(aOff[nI], 10) + " 00000 n " + Chr(10)
+	Next nI
+	cOut += "trailer" + Chr(10) + "<< /Size " + cValToChar(nTot + 1) + " /Root 1 0 R /Info << /Producer (Html2PDF ADVPL-TLPP) >> >>" + Chr(10) + "startxref" + Chr(10) + cValToChar(nXref) + Chr(10) + "%%EOF" + Chr(10)
+	AAdd(aBuf, cOut)
+
+Return JcHtmPdJoin(aBuf, "")
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Save
+Grava o PDF em disco (reutiliza ToBytes()).
+/*/
+Method Save( cArq ) Class PdfOut
+
+	Local cBin := ::ToBytes()
+	Local nFh  := FCreate(cArq)
+
+	If nFh < 0
+		Return .F.
+	EndIf
+	FWrite(nFh, cBin)
+	FClose(nFh)
+
+Return .T.

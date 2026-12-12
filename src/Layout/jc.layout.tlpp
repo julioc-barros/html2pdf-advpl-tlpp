@@ -1,0 +1,4395 @@
+/*
+	Html2PDF (ADVPL/TLPP) - conversor de HTML e CSS para PDF 100% em ADVPL/TLPP, sem navegador.
+	Copyright (c) 2026 Julio | juliocbarros339@gmail.com
+	Licenca: MIT com Commons Clause (veja o arquivo LICENSE): uso livre, proibido vender.
+*/
+#include "tlpp-core.th"
+#include "TOTVS.CH"
+#include "jc.h2p.ch"
+
+namespace jc.h2p
+
+/*
+	LAYOUT (jc.h2p): transforma o DOM com estilo computado numa lista de operacoes de desenho em coordenadas do
+	documento (pt, y para baixo, em uma folha continua). A paginacao e a pintura sao feitas depois.
+
+	Suporta: caixas de bloco (margens com colapso entre irmaos, width/min/max, box-sizing, margin auto), linhas de texto
+	(quebra, alinhamento, text-transform, white-space, overflow-wrap, text-indent), elementos inline, imagem/inline-block
+	como atomos, listas (marcador) e tabelas (colspan, rowspan, largura de colunas, bordas, altura de linha, vertical-align).
+	Implementado: blocos, texto, tabelas, listas, float, position, flex e grid (flex e grid em jc.flex.tlpp), justify e rotacao.
+	Cada texto usa a fonte do PDF (Arial, Times ou Courier) e as larguras reais de jc.h2p.Metricas.
+*/
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Layout
+Gera a lista de operacoes de desenho a partir do DOM estilizado.
+@author Julio | juliocbarros339@gmail.com
+@since 26/11/2026
+/*/
+Class Layout
+
+	Public Data oMet   As Object
+	Public Data oU     As Object
+	Public Data aOps   As Array
+	// borda direita das tabelas de topo com preenchimento lateral: entra no "ajustar a pagina" mesmo sem nada desenhado ali
+	Public Data nExtT As Numeric
+	Public Data nClipN As Numeric
+	Public Data aGrp   As Array
+	Public Data aBrk   As Array
+	Public Data aIni   As Array
+	Public Data aForce As Array
+	Public Data aKeep  As Array
+	Public Data aRowSp As Array    // linhas de tabela que podem ser partidas entre duas folhas: {topo, base}
+	Public Data nCell  As Numeric
+	Public Data nRt    As Numeric
+	Public Data nVw    As Numeric
+	Public Data nVh    As Numeric
+	Public Data nAv    As Numeric
+	Public Data lMeas  As Logical
+	Public Data aRepeat As Array   // tabelas com cabecalho/rodape que se repetem nas folhas seguintes (JcHtmRpTb)
+	Public Data aUnit  As Array    // <thead>/<tfoot> como grupo comum: {topo, base, operacoes}; vai inteiro para a folha seguinte
+	Public Data aCover As Array    // fundo opaco de caixa posicionada (cobre o que vaza das folhas anteriores)
+	Public Data nOvfl  As Numeric  // base do que foi desenhado fora de uma caixa de altura fixa (vira folha, como no Chrome)
+	Public Data oAlt   As Object
+	Public Data aFl    As Array
+	Public Data nFlBot As Numeric
+	Public Data nForceH As Numeric
+	Public Data nBgOp  As Numeric
+	Public Data nLiNo  As Numeric
+	Public Data lSkTop As Logical
+	Public Data lCbot  As Logical
+	Public Data nTrM   As Numeric
+	Public Data nTrOut As Numeric
+	Public Data nPcH   As Numeric
+	Public Data nFxMn  As Numeric
+	Public Data nLBas  As Numeric
+	Public Data aEdC   As Array
+	Public Data oTxC   As Object
+	Public Data aPrC   As Array
+	Public Method Fixos( nW )
+	Public Method Prof( oCs ) As Array
+	Public Data aMgC   As Array
+	Public Data aFnC   As Array
+	Public Data cBase  As Character
+	Public Data lQuirks As Logical
+	Public Data nCanvas As Numeric
+	Public Data lDark  As Logical
+	Public Data lExact As Logical
+	Public Data nBgEnd As Numeric
+	Public Data nBdN   As Numeric
+	Public Data nBdEnd As Numeric
+	Public Data aCb    As Array
+	Public Data nFixH   As Numeric
+	Public Data aFixQ   As Array
+	Public Data aFixOps As Array
+	Public Data oFl    As Object
+
+	Public Method New( oMet, nRt, nVw, nVh ) Constructor
+	Public Method Run( aRoot, nW ) As Numeric
+	Public Method Edges( oCs, nAvW ) As Array
+	Public Method Marg( oCs, nAvW ) As Array
+	Public Method Geom( oCs, aM, aE, nXc, nAvW ) As Array
+	Public Method Fnt( oCs ) As Array
+	Public Method LKids( aKids, nX, nY, nW, oCs ) As Numeric
+	Public Method LBlk( aNo, nX, nCur, nW, nPrev ) As Array
+	Public Method BlocoNulo( aNo ) As Logical
+	Public Method CanCol( aNo ) As Logical
+	Public Method FMrg( aNo ) As Variant
+	Public Method LFloat( aNo, nX, nY, nW, cSide )
+	Public Method LBox( aNo, nBx, nBy, nBw, nAvW, aE ) As Numeric
+	Public Method LRun( aNodes, nX, nY, nW, oCs ) As Numeric
+	Public Method Atoms( aNo, aOut )
+	Public Method CaixaIn( oCs ) As Variant
+	Public Method FechaIn( aAb, nX1, nBas, lUlt )
+	Public Method TxtAtoms( cTxt, oCs, aOut, lInteiro )
+	Public Method AtomImg( aNo )
+	Public Method ImgBloco( aNo, nX, nY, nW, oCs ) As Numeric
+	Public Method ImgBox( aNo, nCx, nCy, nCw, nHin ) As Numeric
+	Public Method AtomBox( aNo )
+	Public Method Lines( aAt, nW, oCs ) As Array
+	Public Method Borders( oCs, nX, nY, nW, nH, aE, lCtr, aRad )
+	Public Method ShiftOps( nDe, nAte, nDx, nDy )
+	Public Method MMk( aKids, oCs ) As Array
+	Public Method MMb( aNo ) As Array
+	Public Method MMt( aNo ) As Array
+	Public Method TblGrid( aNo ) As Array
+	Public Method TblCols( aNo, aCells, nCols, nAvT, lSpec, lMeas ) As Array
+	Public Method LTable( aNo, nXc, nY, nAvW, aM ) As Numeric
+	Public Method PosRel( oCs, nDe, nAte, nAvW )
+	Public Method Rad( oCs, nW, nH ) As Array
+	Public Method RotOps( nDe, nAte, nPx, nPy, nDeg )
+	Public Method Alpha( nDe, nAte, nA )
+	Public Method Decor( oCs, nBx, nBy, nBw, aDec ) As Numeric
+	Public Method DecFin( oCs, aDec, nBw, nBh, aRad )
+
+EndClass
+
+Method New( oMet, nRt, nVw, nVh ) Class Layout
+
+	::oMet   := oMet
+	::oU     := Util():New()
+	::aOps   := {}
+	::aGrp   := {}
+	::nExtT  := 0
+	::nClipN := 0
+	::lQuirks := .F.
+	::aBrk   := {}
+	::aIni   := {}
+	::aForce := {}
+	::aKeep  := {}
+	::aRowSp := {}
+	::nCell  := 0
+	::lSkTop := .F.
+	::lCbot  := .F.
+	::nTrM   := 0
+	::nTrOut := 0
+	::nRt    := nRt
+	::nVw    := nVw
+	::nVh    := nVh
+	::nAv    := 0
+	::lMeas  := .F.
+	::oAlt   := JsonObject():New()
+	::aFl    := {}
+	::nFlBot := 0
+	::nForceH := -1
+	::nBgOp  := 0
+	::nLiNo  := 0
+	::nPcH   := -1
+	::nFxMn  := -1
+	::nLBas  := -1
+	::aEdC   := {}
+	::oTxC   := JsonObject():New()
+	::aPrC   := {}
+	::aMgC   := {}
+	::aFnC   := {}
+	::cBase  := ""
+	::nCanvas := -1
+	::lExact := .T.
+	::nBgEnd := 0
+	::nBdN   := 0
+	::nBdEnd := 0
+	::aCb    := {}
+	::nFixH   := nVh
+	::aFixQ   := {}
+	::aFixOps := {}
+	::oFl    := Flow():New(Self)
+
+Return Self
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvAt
+Valor de um atributo do elemento sem cria-lo no JsonObject (Nil se nao existir).
+/*/
+Static Function JcHtmLvAt(aNo, cK)
+
+	If aNo[ND_ATT]:hasProperty(cK)
+		Return aNo[ND_ATT][cK]
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvIn
+O valor de display e de nivel inline (entra numa linha de texto)?
+/*/
+Static Function JcHtmLvIn(cD)
+Return (cD == "inline" .Or. cD == "inline-block" .Or. cD == "inline-table" .Or. cD == "inline-flex" .Or. cD == "inline-grid" .Or. cD == "contents")
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvBw
+Largura usada da borda de um lado (0 se o estilo for none/hidden).
+/*/
+Static Function JcHtmLvBw(oCs, cLado)
+
+	Local cSt := oCs["border-" + cLado + "-style"]
+	Local nW  := oCs["border-" + cLado + "-width"]
+
+	If cSt == "none" .Or. cSt == "hidden" .Or. .Not. (ValType(nW) == "N")
+		Return 0
+	EndIf
+	If nW <= 0
+		Return 0
+	EndIf
+
+	// o Chrome arredonda a borda para pixel inteiro (1 px = 0,75 pt); abaixo de 1 px vale 1 px
+Return Max(Int((nW / 0.75) + 0.001), 1) * 0.75
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvBc
+Cor da borda de um lado (currentcolor vira a cor do texto).
+/*/
+Static Function JcHtmLvBc(oCs, cLado)
+
+	Local nC := oCs["border-" + cLado + "-color"]
+
+	If .Not. (ValType(nC) == "N") .Or. nC < 0
+		Return oCs["color"]
+	EndIf
+
+Return nC
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvCo
+Colapso de margens verticais: ambas positivas = maior; ambas negativas = a mais negativa; mista = soma.
+/*/
+Static Function JcHtmLvCo(nA, nB)
+
+	If nA >= 0 .And. nB >= 0
+		Return Max(nA, nB)
+	EndIf
+	If nA < 0 .And. nB < 0
+		Return Min(nA, nB)
+	EndIf
+
+Return nA + nB
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvDm
+Dimensoes intrinsecas (px) de uma imagem PNG, JPEG ou BMP (data: ou arquivo; relativo a cBase); Nil se nao der para ler.
+/*/
+Static Function JcHtmLvDm(cSrc, cBase)
+
+	Local cBin := ""
+	Local nP   := 0
+	Local nH   := 0
+	Local nSz  := 0
+	Local cArq := cSrc
+	Local nPos := 3
+	Local nMk  := 0
+	Local oIp  := Nil
+
+	If Lower(Right(cSrc, 4)) == ".jci"
+		// imagem preparada pelo motor nativo: as dimensoes estao no cabecalho
+		oIp := ImgPrep():New("")
+		Return oIp:Dim(cSrc)
+	EndIf
+	If Left(cSrc, 5) == "data:"
+		nP := At("base64,", cSrc)
+		If nP == 0
+			Return Nil
+		EndIf
+		cBin := SubStr(cSrc, nP + 7, 240000)
+		cBin := Decode64(Left(cBin, Int(Len(cBin) / 4) * 4))
+	Else
+		If .Not. File(cArq)
+			If File(cBase + cSrc)
+				cArq := cBase + cSrc
+			ElseIf File(cBase + Lower(cSrc))
+				cArq := cBase + Lower(cSrc)
+			Else
+				Return Nil
+			EndIf
+		EndIf
+		nH := FOpen(cArq, 0)
+		If nH < 0
+			Return Nil
+		EndIf
+		nSz := Min(FSeek(nH, 0, 2), 200000)
+		FSeek(nH, 0, 0)
+		cBin := Space(nSz)
+		FRead(nH, @cBin, nSz)
+		FClose(nH)
+	EndIf
+	If Len(cBin) < 26
+		Return Nil
+	EndIf
+	If SubStr(cBin, 2, 3) == "PNG"
+		Return {JcHtmLvBe(cBin, 17, 4), JcHtmLvBe(cBin, 21, 4)}
+	EndIf
+	If Left(cBin, 2) == "BM"
+		Return {JcHtmLvLe(cBin, 19), Abs(JcHtmLvLe(cBin, 23))}
+	EndIf
+	If Asc(SubStr(cBin, 1, 1)) == 255 .And. Asc(SubStr(cBin, 2, 1)) == 216
+		While nPos < Len(cBin) - 9
+			If Asc(SubStr(cBin, nPos, 1)) <> 255
+				nPos++
+				Loop
+			EndIf
+			nMk := Asc(SubStr(cBin, nPos + 1, 1))
+			If nMk == 255
+				nPos++
+				Loop
+			EndIf
+			If nMk == 192 .Or. nMk == 193 .Or. nMk == 194
+				Return {JcHtmLvBe(cBin, nPos + 7, 2), JcHtmLvBe(cBin, nPos + 5, 2)}
+			EndIf
+			If nMk == 216 .Or. nMk == 217 .Or. (nMk >= 208 .And. nMk <= 215)
+				nPos += 2
+				Loop
+			EndIf
+			nPos += 2 + JcHtmLvBe(cBin, nPos + 2, 2)
+		EndDo
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvBe
+Inteiro big-endian de nB bytes.
+/*/
+Static Function JcHtmLvBe(cBin, nPos, nB)
+
+	Local nV := 0
+	Local nI := 0
+
+	For nI := 0 To nB - 1
+		nV := (nV * 256) + Asc(SubStr(cBin, nPos + nI, 1))
+	Next nI
+
+Return nV
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvLe
+Inteiro little-endian de 4 bytes com sinal.
+/*/
+Static Function JcHtmLvLe(cBin, nPos)
+
+	Local nV := 0
+	Local nI := 0
+
+	For nI := 3 To 0 Step -1
+		nV := (nV * 256) + Asc(SubStr(cBin, nPos + nI, 1))
+	Next nI
+	If nV >= 2147483648
+		nV -= 4294967296
+	EndIf
+
+Return nV
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvLi
+Texto do marcador numerado de um item de lista (decimal, alfabetico, romano).
+/*/
+Static Function JcHtmLvLi(nN, cTp)
+
+	Local cR   := ""
+	Local nV   := nN
+	Local aVal := {1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1}
+	Local aSym := {"m", "cm", "d", "cd", "c", "xc", "l", "xl", "x", "ix", "v", "iv", "i"}
+	Local nI   := 0
+
+	If cTp == "decimal-leading-zero"
+		Return StrZero(nN, 2)
+	EndIf
+	If cTp == "lower-alpha" .Or. cTp == "upper-alpha" .Or. cTp == "lower-latin" .Or. cTp == "upper-latin"
+		While nV > 0
+			nV--
+			cR := Chr(97 + (nV % 26)) + cR
+			nV := Int(nV / 26)
+		EndDo
+		If Left(cTp, 5) == "upper"
+			cR := Upper(cR)
+		EndIf
+		Return cR
+	EndIf
+	If cTp == "lower-roman" .Or. cTp == "upper-roman"
+		For nI := 1 To Len(aVal)
+			While nV >= aVal[nI]
+				cR += aSym[nI]
+				nV -= aVal[nI]
+			EndDo
+		Next nI
+		If Left(cTp, 5) == "upper"
+			cR := Upper(cR)
+		EndIf
+		Return cR
+	EndIf
+
+Return cValToChar(nN)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvPs
+O valor e uma porcentagem ou expressao dependente da largura ("p:...")?
+/*/
+Static Function JcHtmLvPs(x)
+Return (ValType(x) == "C" .And. Left(x, 2) == "p:")
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvPc
+O valor e um comprimento calculado (numero ou "p:...")?
+/*/
+Static Function JcHtmLvPc(x)
+
+	If ValType(x) == "N"
+		Return .T.
+	EndIf
+
+Return (ValType(x) == "C" .And. Left(x, 2) == "p:")
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Run
+Faz o layout do documento (corpo) na largura nW e devolve a altura total.
+/*/
+Method Run( aRoot, nW ) Class Layout
+
+	Local aHtml := Nil
+	Local aBody := Nil
+	Local aKid  := aRoot[ND_KID]
+	Local nI    := 0
+	Local nPrev := 0
+	Local aRet  := {}
+	Local aM    := {}
+	Local aE    := {}
+	Local nEs   := 0
+	Local nDi   := 0
+	Local nCi   := 0
+	Local nBx   := 0
+	Local xHh   := Nil
+	Local lVp   := .F.
+
+	::aOps   := {}
+	::aGrp   := {}
+	::nExtT  := 0
+	::nClipN := 0
+	::aBrk   := {}
+	::aIni   := {}
+	::aForce := {}
+	::aKeep  := {}
+	::aRowSp := {}
+	::nCell  := 0
+	::lSkTop := .F.
+	::aFl    := {}
+	::nFlBot := 0
+	::nForceH := -1
+	::aCb    := {{0, 0, nW, ::nVh, {}, 0}}
+	::aFixQ   := {}
+	::aFixOps := {}
+	::nOvfl   := 0
+	::aRepeat := {}
+	::aUnit   := {}
+	::aCover  := {}
+
+	// o parser junta todo o conteudo no primeiro <body>: vale o <html> que o contem
+	For nI := 1 To Len(aKid)
+		If aKid[nI][ND_TAG] == "html" .And. AScan(aKid[nI][ND_KID], {|x| x[ND_TAG] == "body"}) > 0
+			aHtml := aKid[nI]
+			Exit
+		EndIf
+	Next nI
+	If .Not. (ValType(aHtml) == "A")
+		aHtml := aRoot
+	EndIf
+	aKid := aHtml[ND_KID]
+	For nI := 1 To Len(aKid)
+		If aKid[nI][ND_TAG] == "body"
+			aBody := aKid[nI]
+		EndIf
+	Next nI
+	If .Not. (ValType(aBody) == "A")
+		aBody := aHtml
+	EndIf
+	If aBody[ND_TAG] == "" .Or. .Not. (ValType(aBody[ND_CS]) == "J")
+		Return 0
+	EndIf
+
+	::nCanvas := -1
+	::lDark   := .F.
+	// margem, borda e padding do <html> tambem afastam o body (ex.: "html, body { padding: 15px }")
+	If ValType(aHtml[ND_CS]) == "J" .And. .Not. (aHtml[ND_TAG] == aBody[ND_TAG])
+		aM  := ::Marg(aHtml[ND_CS], nW)
+		aE  := ::Edges(aHtml[ND_CS], nW)
+		nEs := aM[4] + aE[ED_BL] + aE[ED_PL]
+		nDi := aM[2] + aE[ED_BR] + aE[ED_PR]
+		nCi := aM[1] + aE[ED_BT] + aE[ED_PT]
+		nBx := aM[3] + aE[ED_BB] + aE[ED_PB]
+	EndIf
+	If ValType(aHtml[ND_CS]) == "J"
+		If ValType(aHtml[ND_CS]["background-color"]) == "N" .And. aHtml[ND_CS]["background-color"] >= 0
+			::nCanvas := aHtml[ND_CS]["background-color"]
+		EndIf
+		// color-scheme: dark (sem light): o navegador pinta a pagina inteira com o escuro padrao (#121212), inclusive as margens
+		If ValType(aHtml[ND_CS]["color-scheme"]) == "C"
+			::lDark := ("dark" $ aHtml[ND_CS]["color-scheme"] .And. .Not. ("light" $ aHtml[ND_CS]["color-scheme"]))
+		EndIf
+	EndIf
+	If ::nCanvas < 0
+		If ValType(aBody[ND_CS]["background-color"]) == "N" .And. aBody[ND_CS]["background-color"] >= 0
+			::nCanvas := aBody[ND_CS]["background-color"]
+		EndIf
+	EndIf
+	// body { height: 100% } (o parser descarta o <html>): a base da porcentagem e a area util da folha, como o viewport do navegador
+	xHh := aBody[ND_CS]["height"]
+	lVp := .F.
+	If ValType(xHh) == "C" .And. Left(xHh, 2) == "p:" .And. ::nFixH > 0
+		::nPcH := ::nFixH
+		lVp := .T.
+	EndIf
+	aRet := ::LBlk(aBody, nEs, nCi, nW - nEs - nDi, @nPrev)
+	::oFl:FlushAbs(::aCb[1], ::nVh)
+	::nPcH := -1
+	::Fixos(nW)
+	nCi := aRet[1] + nPrev + nBx
+	// corpo com altura 100% da folha: a margem que sobra embaixo dele nao abre folha nova (o que vaza do corpo entra por nOvfl, abaixo)
+	If lVp .And. nCi > ::nFixH
+		nCi := ::nFixH
+	EndIf
+	// conteudo que vaza de uma caixa de altura fixa (ex.: body { height: 297mm }) tambem ocupa folhas
+	If ::nOvfl > nCi + 1
+		nCi := ::nOvfl
+	EndIf
+
+Return nCi
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Fixos
+Desenha os elementos position: fixed relativos a area da pagina e separa as operacoes deles (aFixOps): o Conversor as
+repete em cada pagina. Eles nao entram na altura do documento nem criam quebra de pagina.
+/*/
+Method Fixos( nW ) Class Layout
+
+	Local nI   := 0
+	Local nJ   := 0
+	Local nOp  := 0
+	Local nBk  := 0
+	Local nFo  := 0
+	Local nKp  := 0
+	Local nIn  := 0
+
+	For nI := 1 To Len(::aFixQ)
+		nOp := Len(::aOps)
+		nBk := Len(::aBrk)
+		nIn := Len(::aIni)
+		nFo := Len(::aForce)
+		nKp := Len(::aKeep)
+		::oFl:LayAbs(::aFixQ[nI][1], ::aFixQ[nI][2], ::aFixQ[nI][3], {0, 0, nW, ::nFixH})
+		For nJ := nOp + 1 To Len(::aOps)
+			AAdd(::aFixOps, ::aOps[nJ])
+		Next nJ
+		ASize(::aOps, nOp)
+		ASize(::aBrk, nBk)
+		ASize(::aIni, nIn)
+		ASize(::aForce, nFo)
+		ASize(::aKeep, nKp)
+	Next nI
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Prof
+Perfil de layout do estilo (valores que LBox usa e que so dependem do estilo): {altura, altura minima, border-box,
+display, recorte, writing-mode, rotacao, estatico, tem fundo, tem raio, item de lista}. Guardado por estilo compartilhado.
+/*/
+Method Prof( oCs ) Class Layout
+
+	Local xSid := oCs["__sid"]
+	Local lSid := (ValType(xSid) == "N" .And. xSid > 0)
+	Local aP   := Nil
+	Local nBg  := Nil
+	Local aRk  := {"radius-tl", "radius-tr", "radius-br", "radius-bl"}
+	Local nI   := 0
+	Local lRad := .F.
+	Local xR   := Nil
+
+	If lSid
+		If xSid > Len(::aPrC)
+			ASize(::aPrC, xSid + 63)
+		EndIf
+		If ValType(::aPrC[xSid]) == "A"
+			Return ::aPrC[xSid]
+		EndIf
+	EndIf
+	aP := Array(12)
+	aP[1]  := oCs["height"]
+	aP[2]  := oCs["min-height"]
+	aP[3]  := (oCs["box-sizing"] == "border-box")
+	aP[4]  := oCs["display"]
+	aP[5]  := .Not. (oCs["overflow"] == "visible")
+	aP[6]  := oCs["writing-mode"]
+	aP[7]  := JcHtmLvRt(oCs["transform"])
+	aP[8]  := (oCs["position"] == "static")
+	nBg    := oCs["background-color"]
+	aP[9]  := ((ValType(nBg) == "N" .And. nBg >= 0) .Or. Len(oCs["bg-grad"]) > 0 .Or. .Not. (oCs["box-shadow"] == "none"))
+	For nI := 1 To 4
+		xR := oCs[aRk[nI]]
+		If .Not. (ValType(xR) == "N" .And. xR == 0)
+			lRad := .T.
+		EndIf
+	Next nI
+	aP[10] := lRad
+	aP[11] := (oCs["display"] == "list-item" .And. .Not. (oCs["list-style-type"] == "none"))
+	// estilo que impede reaproveitar o layout de uma subarvore (fora do fluxo, flutuante, lista, tabela ou degrade)
+	aP[12] := (.Not. (oCs["position"] == "static") .Or. .Not. (oCs["float"] == "none") .Or. Len(oCs["bg-grad"]) > 0 .Or. oCs["display"] == "list-item" .Or. "table" $ oCs["display"])
+	If lSid
+		::aPrC[xSid] := aP
+	EndIf
+
+Return aP
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Edges
+Preenchimentos e larguras de borda usadas: {pt, pr, pb, pl, bt, br, bb, bl}.
+/*/
+Method Edges( oCs, nAvW ) Class Layout
+
+	Local aE   := Nil
+	Local xSid := oCs["__sid"]
+	Local aC   := Nil
+	Local lSid := (ValType(xSid) == "N" .And. xSid > 0)
+
+	// cache por estilo compartilhado (o resultado so muda com a largura quando ha porcentagem)
+	If lSid
+		If xSid > Len(::aEdC)
+			ASize(::aEdC, xSid + 63)
+		EndIf
+		aC := ::aEdC[xSid]
+		If ValType(aC) == "A"
+			If .Not. aC[3] .Or. aC[1] == nAvW
+				Return aC[2]
+			EndIf
+		EndIf
+	EndIf
+	aE := Array(8)
+	aE[ED_PT] := Max(::oU:Res(oCs["padding-top"], nAvW), 0)
+	aE[ED_PR] := Max(::oU:Res(oCs["padding-right"], nAvW), 0)
+	aE[ED_PB] := Max(::oU:Res(oCs["padding-bottom"], nAvW), 0)
+	aE[ED_PL] := Max(::oU:Res(oCs["padding-left"], nAvW), 0)
+	aE[ED_BT] := JcHtmLvBw(oCs, "top")
+	aE[ED_BR] := JcHtmLvBw(oCs, "right")
+	aE[ED_BB] := JcHtmLvBw(oCs, "bottom")
+	aE[ED_BL] := JcHtmLvBw(oCs, "left")
+	If lSid
+		::aEdC[xSid] := {nAvW, aE, JcHtmLvPs(oCs["padding-top"]) .Or. JcHtmLvPs(oCs["padding-right"]) .Or. JcHtmLvPs(oCs["padding-bottom"]) .Or. JcHtmLvPs(oCs["padding-left"])}
+	EndIf
+
+Return aE
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Marg
+Margens {topo, direita, baixo, esquerda, autoEsq, autoDir}. "auto" em cima/baixo vale 0.
+/*/
+Method Marg( oCs, nAvW ) Class Layout
+
+	Local aM   := {0, 0, 0, 0, .F., .F.}
+	Local xR   := oCs["margin-right"]
+	Local xL   := oCs["margin-left"]
+	Local xSid := oCs["__sid"]
+	Local aC   := Nil
+	Local lSid := (ValType(xSid) == "N" .And. xSid > 0)
+
+	If lSid
+		If xSid > Len(::aMgC)
+			ASize(::aMgC, xSid + 63)
+		EndIf
+		aC := ::aMgC[xSid]
+		If ValType(aC) == "A"
+			If .Not. aC[3] .Or. aC[1] == nAvW
+				Return aC[2]
+			EndIf
+		EndIf
+	EndIf
+	aM[1] := ::oU:Res(oCs["margin-top"], nAvW)
+	aM[3] := ::oU:Res(oCs["margin-bottom"], nAvW)
+	If ValType(xR) == "C" .And. xR == "auto"
+		aM[6] := .T.
+	Else
+		aM[2] := ::oU:Res(xR, nAvW)
+	EndIf
+	If ValType(xL) == "C" .And. xL == "auto"
+		aM[5] := .T.
+	Else
+		aM[4] := ::oU:Res(xL, nAvW)
+	EndIf
+	If lSid
+		::aMgC[xSid] := {nAvW, aM, JcHtmLvPs(oCs["margin-top"]) .Or. JcHtmLvPs(oCs["margin-bottom"]) .Or. JcHtmLvPs(xR) .Or. JcHtmLvPs(xL)}
+	EndIf
+
+Return aM
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Geom
+Posicao x e largura da caixa de borda de um bloco: {nBx, nBw}.
+/*/
+Method Geom( oCs, aM, aE, nXc, nAvW ) Class Layout
+
+	Local xW    := oCs["width"]
+	Local xMx   := oCs["max-width"]
+	Local xMn   := oCs["min-width"]
+	Local nPad  := aE[ED_PL] + aE[ED_PR] + aE[ED_BL] + aE[ED_BR]
+	Local lBb   := (oCs["box-sizing"] == "border-box")
+	Local nAvl  := nAvW - aM[2] - aM[4]
+	Local nBw   := 0
+	Local nBx   := 0
+	Local nLim  := 0
+	Local nFree := 0
+
+	If JcHtmLvPc(xW)
+		nBw := ::oU:Res(xW, nAvW)
+		If .Not. lBb
+			nBw += nPad
+		EndIf
+	Else
+		nBw := nAvl
+	EndIf
+	If JcHtmLvPc(xMx)
+		nLim := ::oU:Res(xMx, nAvW)
+		If .Not. lBb
+			nLim += nPad
+		EndIf
+		nBw := Min(nBw, nLim)
+	EndIf
+	If JcHtmLvPc(xMn)
+		nLim := ::oU:Res(xMn, nAvW)
+		If .Not. lBb
+			nLim += nPad
+		EndIf
+		nBw := Max(nBw, nLim)
+	EndIf
+	nBw := Max(nBw, nPad)
+
+	nBx := nXc + aM[4]
+	If aM[5] .Or. aM[6]
+		If aM[5] .And. aM[6]
+			nFree := nAvW - nBw
+			nBx   := nXc + (Max(nFree, 0) / 2)
+		ElseIf aM[5]
+			nBx := nXc + nAvW - aM[2] - nBw
+		EndIf
+	EndIf
+
+Return {nBx, nBw}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Fnt
+Dados de fonte: {face, alturaTFont, tamanhoDesenhadoPt, alturaLinha, ascendente, descendente, cor, decoracao, tamanhoCssPt}.
+Altura de linha, ascendente e largura usam o tamanho CSS exato (layout igual ao do navegador); so o desenho usa o
+maior tamanho disponivel no gerador de PDF que nao passa do CSS.
+/*/
+Method Fnt( oCs ) Class Layout
+
+	Local lB    := .F.
+	Local lI    := .F.
+	Local nFam  := 0
+	Local nFace := 0
+	Local nSz   := 0
+	Local cK    := ""
+	Local nH    := 0
+	Local nPt   := 0
+	Local nAsc  := 0
+	Local nDsc  := 0
+	Local nLh   := 0
+	Local cMd   := ""
+	Local nDec  := 0
+	Local cDc   := ""
+	Local xSid  := oCs["__sid"]
+	Local lSid  := (ValType(xSid) == "N" .And. xSid > 0)
+	Local aRet  := Nil
+	Local nPx   := 0
+
+	// cache por estilo compartilhado: a fonte so depende do estilo
+	If lSid
+		If xSid > Len(::aFnC)
+			ASize(::aFnC, xSid + 63)
+		EndIf
+		If ValType(::aFnC[xSid]) == "A"
+			Return ::aFnC[xSid]
+		EndIf
+	EndIf
+	lB    := (oCs["font-weight"] > 500)
+	lI    := (oCs["font-style"] == "italic")
+	nFam  := oCs["font-family"]
+	nFace := ::oMet:Face(nFam, lB, lI)
+	nSz   := oCs["font-size"]
+	cK    := cValToChar(Round(nSz * 20, 0))
+	cMd   := oCs["lh-mode"]
+	cDc   := oCs["text-decoration"]
+	If ::oAlt:hasProperty(cK)
+		nH := ::oAlt[cK]
+	Else
+		nH := ::oMet:AltPara(nSz)
+		::oAlt[cK] := nH
+	EndIf
+	nPt  := ::oMet:TamPt(nH)
+	If ::lExact
+		nH  := nSz
+		nPt := nSz
+	EndIf
+	// o Chrome arredonda subida, descida e entrelinha da fonte para pixel inteiro (1 px = 0,75 pt)
+	// e antes disso o FreeType trunca o tamanho em 1/64 de px (8pt = 10,656px: a subida da Times da 9 px, nao 10)
+	nPx  := Int(((nSz / 0.75) * 64) + 0.001) / 64
+	nAsc := Round((::oMet:Ascen(nFace) * nPx) / 1000, 0) * 0.75
+	nDsc := Round((::oMet:Descen(nFace) * nPx) / 1000, 0) * 0.75
+	If cMd == "m"
+		nLh := oCs["line-height"] * nSz
+	ElseIf cMd == "a"
+		nLh := oCs["line-height"]
+	Else
+		nLh := nAsc + nDsc + (Round(::oMet:Gap(nFace) * nPx, 0) * 0.75)
+	EndIf
+	If "underline" $ cDc
+		nDec += 1
+	EndIf
+	If "line-through" $ cDc
+		nDec += 2
+	EndIf
+
+aRet := {nFace, nH, nPt, nLh, nAsc, nDsc, oCs["color"], nDec, nSz}
+	If lSid
+		::aFnC[xSid] := aRet
+	EndIf
+
+Return aRet
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} ShiftOps
+Desloca as operacoes de nDe a nAte (indices de aOps) por (nDx, nDy).
+/*/
+Method ShiftOps( nDe, nAte, nDx, nDy ) Class Layout
+
+	Local nI  := 0
+	Local aOp := {}
+
+	For nI := nDe To nAte
+		aOp := ::aOps[nI]
+		aOp[OP_X] += nDx
+		aOp[OP_Y] += nDy
+		If aOp[OP_TYP] == "L"
+			aOp[4] += nDx
+			aOp[5] += nDy
+		EndIf
+	Next nI
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Borders
+Acrescenta os segmentos de borda dos quatro lados. lCtr: bordas centradas nas arestas (modelo collapse da tabela).
+/*/
+Method Borders( oCs, nX, nY, nW, nH, aE, lCtr, aRad ) Class Layout
+
+	Local nT := aE[ED_BT]
+	Local nR := aE[ED_BR]
+	Local nB := aE[ED_BB]
+	Local nL := aE[ED_BL]
+	Local cCt := ""
+
+	If ValType(aRad) == "A" .And. .Not. lCtr .And. nT > 0 .And. nT == nR .And. nT == nB .And. nT == nL
+		cCt := JcHtmLvBc(oCs, "top")
+		If cCt == JcHtmLvBc(oCs, "right") .And. cCt == JcHtmLvBc(oCs, "bottom") .And. cCt == JcHtmLvBc(oCs, "left") .And. oCs["border-top-style"] == oCs["border-right-style"] .And. oCs["border-top-style"] == oCs["border-bottom-style"] .And. oCs["border-top-style"] == oCs["border-left-style"]
+			AAdd(::aOps, {"Q", nX, nY, nW, nH, aRad, nT, cCt, oCs["border-top-style"]})
+			Return Nil
+		EndIf
+	EndIf
+	If nT > 0
+		If lCtr
+			AAdd(::aOps, {"L", nX, nY, nX + nW, nY, nT, JcHtmLvBc(oCs, "top"), oCs["border-top-style"], "T"})
+		Else
+			AAdd(::aOps, {"L", nX, nY + (nT / 2), nX + nW, nY + (nT / 2), nT, JcHtmLvBc(oCs, "top"), oCs["border-top-style"], "T"})
+		EndIf
+	EndIf
+	If nB > 0
+		If lCtr
+			AAdd(::aOps, {"L", nX, nY + nH, nX + nW, nY + nH, nB, JcHtmLvBc(oCs, "bottom"), oCs["border-bottom-style"], "B"})
+		Else
+			AAdd(::aOps, {"L", nX, nY + nH - (nB / 2), nX + nW, nY + nH - (nB / 2), nB, JcHtmLvBc(oCs, "bottom"), oCs["border-bottom-style"], "B"})
+		EndIf
+	EndIf
+	If nL > 0
+		If lCtr
+			AAdd(::aOps, {"L", nX, nY, nX, nY + nH, nL, JcHtmLvBc(oCs, "left"), oCs["border-left-style"], "V"})
+		Else
+			AAdd(::aOps, {"L", nX + (nL / 2), nY, nX + (nL / 2), nY + nH, nL, JcHtmLvBc(oCs, "left"), oCs["border-left-style"], "V"})
+		EndIf
+	EndIf
+	If nR > 0
+		If lCtr
+			AAdd(::aOps, {"L", nX + nW, nY, nX + nW, nY + nH, nR, JcHtmLvBc(oCs, "right"), oCs["border-right-style"], "V"})
+		Else
+			AAdd(::aOps, {"L", nX + nW - (nR / 2), nY, nX + nW - (nR / 2), nY + nH, nR, JcHtmLvBc(oCs, "right"), oCs["border-right-style"], "V"})
+		EndIf
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvRt
+Angulo (0, 90, 180 ou 270, no sentido horario) de transform: rotate(...) quando for multiplo de 90; senao 0.
+/*/
+Static Function JcHtmLvRt(cT)
+
+	Local nP   := 0
+	Local nQ   := 0
+	Local cV   := ""
+	Local nDeg := 0
+	Local nK   := 0
+
+	If .Not. (ValType(cT) == "C") .Or. Len(cT) == 0 .Or. cT == "none"
+		Return 0
+	EndIf
+	nP := At("rotate(", cT)
+	If nP == 0
+		Return 0
+	EndIf
+	nQ := At(")", cT, nP)
+	If nQ == 0
+		Return 0
+	EndIf
+	cV   := SubStr(cT, nP + 7, nQ - nP - 7)
+	nDeg := Val(cV)
+	If "turn" $ cV
+		nDeg := nDeg * 360
+	ElseIf "grad" $ cV
+		nDeg := nDeg * 0.9
+	ElseIf "rad" $ cV
+		nDeg := nDeg * 57.29578
+	EndIf
+	nK := Round(nDeg / 90, 0)
+	If Abs(nDeg - (nK * 90)) > 1
+		Return 0
+	EndIf
+
+Return Mod(Mod(nK, 4) + 4, 4) * 90
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvRp
+Ponto (x, y) girado nK vezes 90 graus no sentido horario (y para baixo) em torno de (nPx, nPy).
+/*/
+Static Function JcHtmLvRp(nX, nY, nPx, nPy, nK)
+
+	Local nDx := nX - nPx
+	Local nDy := nY - nPy
+
+	If nK == 1
+		Return {nPx - nDy, nPy + nDx}
+	ElseIf nK == 2
+		Return {nPx - nDx, nPy - nDy}
+	EndIf
+
+Return {nPx + nDy, nPy - nDx}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Alpha
+Cria um grupo de transparencia (elemento com opacity < 1) com as operacoes de nDe a nAte: o indice 12 de cada operacao
+guarda o numero do grupo e aGrp[grupo] = {opacidade, grupo pai}. O grupo e pintado inteiro e depois misturado com a
+opacidade (como o navegador); um grupo interno ja existente passa a filho deste.
+/*/
+Method Alpha( nDe, nAte, nA ) Class Layout
+
+	Local nI  := 0
+	Local aOp := {}
+	Local cT  := ""
+	Local nPd := 0
+	Local nG  := 0
+	Local nR  := 0
+
+	AAdd(::aGrp, {nA, 0})
+	nG := Len(::aGrp)
+	For nI := nDe To nAte
+		aOp := ::aOps[nI]
+		cT  := aOp[1]
+		If Len(aOp) < 12
+			// texto leva 0 nos indices 10 (espaco de palavra) e 11 (rotacao); os demais, Nil
+			nPd := Len(aOp)
+			While Len(aOp) < 12
+				nPd++
+				If cT == "T" .And. nPd >= 10 .And. nPd <= 11
+					AAdd(aOp, 0)
+				Else
+					AAdd(aOp, Nil)
+				EndIf
+			EndDo
+		EndIf
+		If ValType(aOp[12]) == "N"
+			nR := aOp[12]
+			While ::aGrp[nR][2] > 0
+				nR := ::aGrp[nR][2]
+			EndDo
+			If nR <> nG
+				::aGrp[nR][2] := nG
+			EndIf
+		Else
+			aOp[12] := nG
+		EndIf
+	Next nI
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} RotOps
+Gira as operacoes de nDe a nAte em torno de (nPx, nPy), nDeg graus (multiplo de 90) no sentido horario. Texto ganha o
+campo de rotacao (11); retangulos viram o retangulo girado; degrade acompanha.
+/*/
+Method RotOps( nDe, nAte, nPx, nPy, nDeg ) Class Layout
+
+	Local nK  := Mod(Int(nDeg / 90), 4)
+	Local nI  := 0
+	Local aOp := {}
+	Local cT  := ""
+	Local aP1 := {}
+	Local aP2 := {}
+
+	If nK == 0
+		Return Nil
+	EndIf
+	For nI := nDe To nAte
+		aOp := ::aOps[nI]
+		cT  := aOp[1]
+		If cT == "T"
+			aP1 := JcHtmLvRp(aOp[2], aOp[3], nPx, nPy, nK)
+			aOp[2] := aP1[1]
+			aOp[3] := aP1[2]
+			While Len(aOp) < 11
+				AAdd(aOp, 0)
+			EndDo
+			aOp[11] := Mod(aOp[11] + (nK * 90), 360)
+		ElseIf cT == "L"
+			aP1 := JcHtmLvRp(aOp[2], aOp[3], nPx, nPy, nK)
+			aP2 := JcHtmLvRp(aOp[4], aOp[5], nPx, nPy, nK)
+			aOp[2] := aP1[1]
+			aOp[3] := aP1[2]
+			aOp[4] := aP2[1]
+			aOp[5] := aP2[2]
+		ElseIf .Not. (cT == "E")
+			aP1 := JcHtmLvRp(aOp[2], aOp[3], nPx, nPy, nK)
+			aP2 := JcHtmLvRp(aOp[2] + aOp[4], aOp[3] + aOp[5], nPx, nPy, nK)
+			aOp[2] := Min(aP1[1], aP2[1])
+			aOp[3] := Min(aP1[2], aP2[2])
+			aOp[4] := Abs(aP2[1] - aP1[1])
+			aOp[5] := Abs(aP2[2] - aP1[2])
+			If cT == "G" .And. ValType(aOp[7]) == "A"
+				aOp[7][1] := Mod(aOp[7][1] + (nK * 90), 360)
+			EndIf
+		EndIf
+	Next nI
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Rad
+Raios de canto {topoEsq, topoDir, baixoDir, baixoEsq} em pt para uma caixa nW x nH (reduzidos para caber, como no CSS); Nil se nao houver.
+/*/
+Method Rad( oCs, nW, nH ) Class Layout
+
+	Local aR   := {0, 0, 0, 0}
+	Local aK   := {"radius-tl", "radius-tr", "radius-br", "radius-bl"}
+	Local nI   := 0
+	Local nF   := 1
+	Local nS   := 0
+	Local lAny := .F.
+
+	For nI := 1 To 4
+		aR[nI] := Max(::oU:Res(oCs[aK[nI]], Min(nW, nH)), 0)
+		If aR[nI] > 0
+			lAny := .T.
+		EndIf
+	Next nI
+	If .Not. lAny
+		Return Nil
+	EndIf
+	nS := aR[1] + aR[2]
+	If nS > nW .And. nS > 0
+		nF := Min(nF, nW / nS)
+	EndIf
+	nS := aR[4] + aR[3]
+	If nS > nW .And. nS > 0
+		nF := Min(nF, nW / nS)
+	EndIf
+	nS := aR[1] + aR[4]
+	If nS > nH .And. nS > 0
+		nF := Min(nF, nH / nS)
+	EndIf
+	nS := aR[2] + aR[3]
+	If nS > nH .And. nS > 0
+		nF := Min(nF, nH / nS)
+	EndIf
+	For nI := 1 To 4
+		aR[nI] := aR[nI] * nF
+	Next nI
+
+Return aR
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvTc
+Divide um texto nas virgulas de nivel superior (fora de parenteses).
+/*/
+Static Function JcHtmLvTc(cS)
+
+	Local aOut := {}
+	Local cAcc := ""
+	Local nDp  := 0
+	Local nI   := 0
+	Local cC   := ""
+
+	For nI := 1 To Len(cS)
+		cC := SubStr(cS, nI, 1)
+		If cC == "("
+			nDp++
+		ElseIf cC == ")"
+			nDp--
+		EndIf
+		If cC == "," .And. nDp == 0
+			AAdd(aOut, AllTrim(cAcc))
+			cAcc := ""
+		Else
+			cAcc += cC
+		EndIf
+	Next nI
+	If Len(AllTrim(cAcc)) > 0
+		AAdd(aOut, AllTrim(cAcc))
+	EndIf
+
+Return aOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvGr
+Interpreta um linear-gradient(): {anguloCss, {{cor, posicao 0 a 1}, ...}}; Nil se invalido.
+/*/
+Static Function JcHtmLvGr(cG, oU, aCx)
+
+	Local nLn  := Len("linear-gradient(")
+	Local cIn  := SubStr(cG, nLn + 1, Len(cG) - nLn - 1)
+	Local aPt  := JcHtmLvTc(cIn)
+	Local nAng := 180
+	Local nI   := 1
+	Local nJ   := 0
+	Local nK   := 0
+	Local aT   := {}
+	Local aSt  := {}
+	Local cF   := ""
+	Local xC   := Nil
+	Local xP   := Nil
+	Local nPos := 0
+	Local nN   := 0
+	Local cD   := ""
+
+	If Len(aPt) < 2
+		Return Nil
+	EndIf
+	cF := Lower(aPt[1])
+	If Left(cF, 3) == "to "
+		cD := SubStr(cF, 4)
+		If cD == "top"
+			nAng := 0
+		ElseIf cD == "right"
+			nAng := 90
+		ElseIf cD == "bottom"
+			nAng := 180
+		ElseIf cD == "left"
+			nAng := 270
+		ElseIf "top" $ cD .And. "right" $ cD
+			nAng := 45
+		ElseIf "bottom" $ cD .And. "right" $ cD
+			nAng := 135
+		ElseIf "bottom" $ cD .And. "left" $ cD
+			nAng := 225
+		Else
+			nAng := 315
+		EndIf
+		nI := 2
+	ElseIf Right(cF, 3) == "deg"
+		nAng := Val(cF)
+		nI := 2
+	ElseIf Right(cF, 4) == "turn"
+		nAng := Val(cF) * 360
+		nI := 2
+	ElseIf Right(cF, 3) == "rad"
+		nAng := Val(cF) * 57.29578
+		nI := 2
+	EndIf
+	For nJ := nI To Len(aPt)
+		aT := oU:Tok(aPt[nJ])
+		If Len(aT) >= 1
+			xC := oU:Col(aT[1])
+			If ValType(xC) == "N"
+				nPos := -1
+				If Len(aT) >= 2
+					xP := oU:Dim(aT[2], aCx)
+					If ValType(xP) == "C" .And. Left(xP, 2) == "p:"
+						nPos := oU:Res(xP, 100) / 100
+					EndIf
+				EndIf
+				If xC < 0
+					xC := 16777215
+				EndIf
+				AAdd(aSt, {xC, nPos})
+			EndIf
+		EndIf
+	Next nJ
+	nN := Len(aSt)
+	If nN < 2
+		Return Nil
+	EndIf
+	If aSt[1][2] < 0
+		aSt[1][2] := 0
+	EndIf
+	If aSt[nN][2] < 0
+		aSt[nN][2] := 1
+	EndIf
+	nI := 1
+	While nI <= nN
+		If aSt[nI][2] < 0
+			nJ := nI
+			While nJ <= nN .And. aSt[nJ][2] < 0
+				nJ++
+			EndDo
+			For nK := nI To nJ - 1
+				aSt[nK][2] := aSt[nI - 1][2] + (((aSt[nJ][2] - aSt[nI - 1][2]) * (nK - nI + 1)) / (nJ - nI + 1))
+			Next nK
+			nI := nJ
+		Else
+			nI++
+		EndIf
+	EndDo
+
+Return {nAng, aSt}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvSh
+Primeira sombra (box-shadow) que nao seja inset: {x, y, desfoque, espalhamento, cor}; Nil se nao houver.
+/*/
+Static Function JcHtmLvSh(cS, oCs, oU, aCx)
+
+	Local aIt := JcHtmLvTc(cS)
+	Local nI  := 0
+	Local nJ  := 0
+	Local aT  := {}
+	Local aN  := {}
+	Local xC  := Nil
+	Local xV  := Nil
+	Local lIn := .F.
+
+	If cS == "none" .Or. Len(cS) == 0
+		Return Nil
+	EndIf
+	For nI := 1 To Len(aIt)
+		aT  := oU:Tok(aIt[nI])
+		aN  := {}
+		xC  := oCs["color"]
+		lIn := .F.
+		For nJ := 1 To Len(aT)
+			If aT[nJ] == "inset"
+				lIn := .T.
+			Else
+				xV := oU:Dim(aT[nJ], aCx)
+				If ValType(xV) == "N"
+					AAdd(aN, xV)
+				Else
+					xV := oU:Col(aT[nJ])
+					If ValType(xV) == "N"
+						xC := xV
+					EndIf
+				EndIf
+			EndIf
+		Next nJ
+		If .Not. lIn .And. Len(aN) >= 2
+			While Len(aN) < 4
+				AAdd(aN, 0)
+			EndDo
+			If xC < 0
+				Return Nil
+			EndIf
+			Return {aN[1], aN[2], Max(aN[3], 0), aN[4], xC}
+		EndIf
+	Next nI
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Decor
+Emite as operacoes de fundo da caixa (sombra, cor, degrade); aDec recebe {operacao, tipo, expansao} para o acerto de
+altura e raio quando a altura da caixa for conhecida (DecFin). Devolve o indice da primeira operacao emitida (0 se nenhuma).
+/*/
+Method Decor( oCs, nBx, nBy, nBw, aDec ) Class Layout
+
+	Local nBg    := oCs["background-color"]
+	Local cGr    := oCs["bg-grad"]
+	Local cSh    := oCs["box-shadow"]
+	Local aCx    := {oCs["font-size"], ::nRt, ::nVw, ::nVh}
+	Local aSh    := Nil
+	Local aGr    := Nil
+	Local nI     := 0
+	Local nEx    := 0
+	Local aEx    := {}
+	Local aOp    := {}
+	Local nFirst := 0
+
+	If .Not. (cSh == "none")
+		aSh := JcHtmLvSh(cSh, oCs, ::oU, aCx)
+	EndIf
+	If ValType(aSh) == "A"
+		If aSh[3] > 0.2
+			aEx := {(aSh[3] * 0.5) + aSh[4], (aSh[3] * 0.25) + aSh[4], aSh[4], aSh[4] - (aSh[3] * 0.25)}
+		Else
+			aEx := {aSh[4]}
+		EndIf
+		For nI := 1 To Len(aEx)
+			nEx := aEx[nI]
+			// o "S" marca sombra: ela nao conta na largura do conteudo (Conversor:Extent)
+			aOp := {"R", nBx + aSh[1] - nEx, nBy + aSh[2] - nEx, nBw + (2 * nEx), 0, aSh[5], Nil, 1 / Len(aEx), "S"}
+			AAdd(::aOps, aOp)
+			If nFirst == 0
+				nFirst := Len(::aOps)
+			EndIf
+			AAdd(aDec, {aOp, "S", nEx})
+		Next nI
+	EndIf
+	If ValType(nBg) == "N" .And. nBg >= 0
+		aOp := {"R", nBx, nBy, nBw, 0, nBg, Nil, Nil}
+		AAdd(::aOps, aOp)
+		If nFirst == 0
+			nFirst := Len(::aOps)
+		EndIf
+		AAdd(aDec, {aOp, "B", 0})
+	EndIf
+	If Len(cGr) > 0
+		aGr := JcHtmLvGr(cGr, ::oU, aCx)
+		If ValType(aGr) == "A"
+			aOp := {"G", nBx, nBy, nBw, 0, Nil, aGr, Nil}
+			AAdd(::aOps, aOp)
+			If nFirst == 0
+				nFirst := Len(::aOps)
+			EndIf
+			AAdd(aDec, {aOp, "G", 0})
+		EndIf
+	EndIf
+	::nBgEnd := Len(::aOps)
+
+Return nFirst
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} DecFin
+Acerta altura e raio das operacoes de fundo de uma caixa de largura nBw e altura nBh.
+/*/
+Method DecFin( oCs, aDec, nBw, nBh, aRad ) Class Layout
+
+	Local nI  := 0
+	Local nEx := 0
+	Local aOp := {}
+	Local aR  := Nil
+
+	For nI := 1 To Len(aDec)
+		aOp := aDec[nI][1]
+		nEx := aDec[nI][3]
+		aOp[5] := nBh + (2 * nEx)
+		aR := Nil
+		If ValType(aRad) == "A"
+			aR := {Max(aRad[1] + nEx, 0), Max(aRad[2] + nEx, 0), Max(aRad[3] + nEx, 0), Max(aRad[4] + nEx, 0)}
+		EndIf
+		If aDec[nI][2] == "G"
+			aOp[6] := aR
+		Else
+			aOp[7] := aR
+		EndIf
+	Next nI
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} LKids
+Fluxo de blocos: empilha os filhos (caixas de bloco e corridas de texto/inline) a partir de (nX, nY) na largura nW.
+Devolve a altura ocupada (inclui a margem inferior do ultimo filho).
+/*/
+Method LKids( aKids, nX, nY, nW, oCs ) Class Layout
+
+	Local cFl   := ""
+	Local cPs   := ""
+	Local nI    := 0
+	Local aNo   := {}
+	Local cD    := ""
+	Local aRun  := {}
+	Local nCur  := nY
+	Local nPrev := 0
+	Local nH    := 0
+	Local aRet  := {}
+	Local nLiC  := 0
+
+	For nI := 1 To Len(aKids)
+		aNo := aKids[nI]
+		If aNo[ND_TAG] == ""
+			AAdd(aRun, aNo)
+		Else
+			cD := aNo[ND_CS]["display"]
+			If cD == "none"
+				Loop
+			EndIf
+			cPs := aNo[ND_CS]["position"]
+			If cPs == "absolute" .Or. cPs == "fixed"
+				::oFl:QueueAbs(aNo, nX, nCur + nPrev, nW, cPs)
+				Loop
+			EndIf
+			cFl := aNo[ND_CS]["float"]
+			If cFl == "left" .Or. cFl == "right"
+				If Len(aRun) > 0
+					nH := ::LRun(aRun, nX, nCur + nPrev, nW, oCs)
+					If nH > 0
+						nCur  += nPrev + nH
+						nPrev := 0
+					EndIf
+					aRun := {}
+				EndIf
+				::LFloat(aNo, nX, nCur + nPrev, nW, cFl)
+				Loop
+			EndIf
+			If JcHtmLvIn(cD)
+				AAdd(aRun, aNo)
+			ElseIf aNo[ND_TAG] == "img"
+				// imagem com display:block (padrao dos e-mails): fica sozinha na propria linha, desenhada como atomo
+				If Len(aRun) > 0
+					nH := ::LRun(aRun, nX, nCur + nPrev, nW, oCs)
+					If nH > 0
+						nCur  += nPrev + nH
+						nPrev := 0
+					EndIf
+					aRun := {}
+				EndIf
+				nH := ::ImgBloco(aNo, nX, nCur + nPrev, nW, oCs)
+				If nH > 0
+					nCur  += nPrev + nH
+					nPrev := 0
+				EndIf
+			Else
+				If Len(aRun) > 0
+					nH := ::LRun(aRun, nX, nCur + nPrev, nW, oCs)
+					If nH > 0
+						nCur  += nPrev + nH
+						nPrev := 0
+					EndIf
+					aRun := {}
+				EndIf
+				If cD == "list-item"
+					nLiC++
+					::nLiNo := nLiC
+				EndIf
+				aRet  := ::LBlk(aNo, nX, nCur, nW, @nPrev)
+				nCur  := aRet[1]
+			EndIf
+		EndIf
+	Next nI
+	If Len(aRun) > 0
+		nH := ::LRun(aRun, nX, nCur + nPrev, nW, oCs)
+		If nH > 0
+			nCur  += nPrev + nH
+			nPrev := 0
+		EndIf
+	EndIf
+
+	::nTrM := nPrev
+
+Return (nCur - nY) + nPrev
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} LFloat
+Caixa flutuante (float left/right): layout na origem, posicao na borda do bloco e registro para o texto contornar.
+Largura automatica = largura de conteudo (limitada ao bloco). Nao avanca o fluxo.
+/*/
+Method LFloat( aNo, nX, nY, nW, cSide ) Class Layout
+
+	Local oCs  := aNo[ND_CS]
+	Local aM   := ::Marg(oCs, nW)
+	Local aE   := ::Edges(oCs, nW)
+	Local aG   := ::Geom(oCs, aM, aE, 0, nW)
+	Local nBw  := aG[2]
+	Local nPad := aE[ED_PL] + aE[ED_PR] + aE[ED_BL] + aE[ED_BR]
+	Local aMm  := {}
+	Local nH   := 0
+	Local nDe  := 0
+	Local nAte := 0
+	Local nPx  := 0
+	Local nPy  := nY + aM[1]
+	Local nI   := 0
+	Local nOcL := 0
+	Local nOcR := 0
+	Local aF0  := ::aFl
+	Local nFb0 := ::nFlBot
+
+	If .Not. JcHtmLvPc(oCs["width"])
+		aMm := ::MMb(aNo)
+		// encolhe ao conteudo, sem passar do espaco nem do max-width (aG ja traz os dois)
+		nBw := Min(aMm[2] - aM[2] - aM[4], aG[2])
+		nBw := Max(nBw, nPad)
+	EndIf
+	nDe := Len(::aOps) + 1
+	::nCell++
+	::aFl    := {}
+	::nFlBot := 0
+	nH := ::LBox(aNo, 0, 0, nBw, nW, aE)
+	::nCell--
+	::aFl    := aF0
+	::nFlBot := nFb0
+	nAte := Len(::aOps)
+
+	For nI := 1 To Len(::aFl)
+		If ::aFl[nI][2] < nPy + nH .And. (::aFl[nI][2] + ::aFl[nI][4]) > nPy
+			If ::aFl[nI][5] == "left"
+				nOcL += ::aFl[nI][3]
+			Else
+				nOcR += ::aFl[nI][3]
+			EndIf
+		EndIf
+	Next nI
+	If cSide == "left"
+		nPx := nX + nOcL + aM[4]
+	Else
+		nPx := nX + nW - nOcR - aM[2] - nBw
+	EndIf
+	If nAte >= nDe
+		::ShiftOps(nDe, nAte, nPx, nPy)
+	EndIf
+	AAdd(::aFl, {nPx - aM[4], nPy - aM[1], nBw + aM[2] + aM[4], nH + aM[1] + aM[3], cSide})
+	::nFlBot := Max(::nFlBot, nPy + nH + aM[3])
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} LBlk
+Posiciona um filho de nivel bloco (com colapso da margem anterior). Devolve {yAbaixo}; nPrev recebe a margem inferior.
+/*/
+Method LBlk( aNo, nX, nCur, nW, nPrev ) Class Layout
+
+	Local oCs  := aNo[ND_CS]
+	Local aM   := ::Marg(oCs, nW)
+	Local aE   := ::Edges(oCs, nW)
+	Local nGap := JcHtmLvCo(nPrev, aM[1])
+	Local nTop := nCur + nGap
+	Local nH   := 0
+	Local aG   := {}
+	Local cD   := oCs["display"]
+	Local nDe  := 0
+	Local lSk  := ::lSkTop
+	Local lCol := .F.
+	Local xFc  := Nil
+	Local nTr  := 0
+
+	// colapso da margem de cima com a do primeiro filho em fluxo (pai sem borda/padding de cima): as margens juntas valem uma so,
+	// e o primeiro filho (e o primeiro filho dele...) comeca na mesma altura do pai
+	::lSkTop := .F.
+	If lSk
+		nGap := 0
+		nTop := nCur
+	EndIf
+	If cD <> "table" .And. ::CanCol(aNo)
+		xFc := ::FMrg(aNo)
+		If ValType(xFc) == "N"
+			lCol := .T.
+			If .Not. lSk
+				nGap := JcHtmLvCo(nGap, xFc)
+				nTop := nCur + nGap
+			EndIf
+		EndIf
+	EndIf
+	If ::nCell == 0 .And. oCs["break-before"] == "always"
+		AAdd(::aForce, nTop)
+	EndIf
+	nDe := Len(::aOps) + 1
+	If lCol
+		::lSkTop := .T.
+	EndIf
+	If cD == "table"
+		nH := ::LTable(aNo, nX, nTop, nW, aM)
+		If oCs["opacity"] < 1 .And. Len(::aOps) >= nDe
+			::Alpha(nDe, Len(::aOps), Max(oCs["opacity"], 0))
+		EndIf
+	Else
+		// margem de baixo do ultimo filho pode colapsar com a do pai (pai sem borda/padding embaixo, altura automatica, sem recorte)
+		If (cD == "block" .Or. cD == "list-item") .And. (oCs["position"] == "static" .Or. oCs["position"] == "relative") .And. oCs["overflow"] == "visible" .And. aE[ED_BB] == 0 .And. aE[ED_PB] == 0
+			::lCbot := .T.
+		EndIf
+		aG := ::Geom(oCs, aM, aE, nX, nW)
+		// caixa de largura fixa que passa da pagina conta para o "ajustar a pagina" mesmo sem borda nem fundo (como no Chrome)
+		// o mesmo vale para min-width maior que o espaco (ex.: body { min-width: 1000px })
+		If ::nCell == 0 .And. ::nClipN == 0 .And. (ValType(oCs["width"]) == "N" .Or. (ValType(oCs["min-width"]) == "N" .And. oCs["min-width"] > nW))
+			::nExtT := Max(::nExtT, aG[1] + aG[2])
+		EndIf
+		nH := ::LBox(aNo, aG[1], nTop, aG[2], nW, aE)
+		nTr := ::nTrOut
+		::nTrOut := 0
+	EndIf
+	If oCs["position"] == "relative" .Or. oCs["position"] == "sticky"
+		::PosRel(oCs, nDe, Len(::aOps), nW)
+	EndIf
+	If ::nCell == 0
+		If oCs["break-after"] == "always"
+			AAdd(::aForce, nTop + nH)
+		EndIf
+		AAdd(::aBrk, nTop + nH)
+		AAdd(::aIni, nTop)
+		If oCs["break-inside"] == "avoid"
+			AAdd(::aKeep, {nTop, nTop + nH})
+		EndIf
+	EndIf
+	nPrev := aM[3]
+	If nTr > 0
+		nPrev := JcHtmLvCo(aM[3], nTr)
+	EndIf
+	// bloco vazio (sem altura, borda, padding nem desenho, ex.: <h2></h2>): as margens de cima e de baixo viram uma so,
+	// que segue colapsando com o proximo bloco
+	If nH == 0 .And. Len(::aOps) < nDe .And. ::BlocoNulo(aNo)
+		If lSk
+			// o pai ja usou a margem conjunta: o proximo bloco continua no topo
+			::lSkTop := .T.
+			nPrev := 0
+		Else
+			nPrev := JcHtmLvCo(nGap, nPrev)
+		EndIf
+		Return {nCur}
+	EndIf
+
+Return {nTop + nH}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} BlocoNulo
+Bloco comum sem conteudo, altura, borda nem padding (ex.: <h2></h2>): as margens de cima e de baixo dele colapsam.
+/*/
+Method BlocoNulo( aNo ) Class Layout
+
+	Local oCs  := aNo[ND_CS]
+	Local aKid := aNo[ND_KID]
+	Local aE   := Nil
+	Local nI   := 0
+
+	If .Not. ("," + aNo[ND_TAG] + "," $ ",div,p,h1,h2,h3,h4,h5,h6,section,article,header,footer,main,nav,aside,center,ul,ol,")
+		Return .F.
+	EndIf
+	If .Not. (oCs["display"] == "block") .Or. .Not. (ValType(oCs["height"]) == "C" .And. oCs["height"] == "auto")
+		Return .F.
+	EndIf
+	For nI := 1 To Len(aKid)
+		If .Not. (aKid[nI][ND_TAG] == "") .Or. Len(AllTrim(StrTran(StrTran(StrTran(aKid[nI][ND_TXT], Chr(9), " "), Chr(10), " "), Chr(13), " "))) > 0
+			Return .F.
+		EndIf
+	Next nI
+	aE := ::Edges(oCs, 0)
+
+Return (aE[ED_BT] + aE[ED_BB] + aE[ED_PT] + aE[ED_PB] == 0)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} CanCol
+A margem de cima do bloco pode colapsar com a do primeiro filho? Bloco comum em fluxo, sem borda nem padding em cima, sem
+recorte (overflow), nao flutuante/posicionado e nao tabela, flex ou grid.
+/*/
+Method CanCol( aNo ) Class Layout
+
+	Local oCs := aNo[ND_CS]
+	Local cD  := oCs["display"]
+	Local aE  := Nil
+
+	If .Not. (cD == "block" .Or. cD == "list-item")
+		Return .F.
+	EndIf
+	If .Not. (oCs["position"] == "static" .Or. oCs["position"] == "relative")
+		Return .F.
+	EndIf
+	If oCs["float"] == "left" .Or. oCs["float"] == "right"
+		Return .F.
+	EndIf
+	If .Not. (oCs["overflow"] == "visible")
+		Return .F.
+	EndIf
+	aE := ::Edges(oCs, 0)
+
+Return (aE[ED_BT] == 0 .And. aE[ED_PT] == 0)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} FMrg
+Margem de cima do primeiro filho em fluxo de um bloco (colapsada, se ele tambem puder colapsar com o primeiro filho dele).
+Nil se o primeiro conteudo em fluxo nao e um bloco (texto, inline, imagem) ou se nao ha filhos.
+/*/
+Method FMrg( aNo ) Class Layout
+
+	Local aKid := aNo[ND_KID]
+	Local nI   := 0
+	Local aK   := {}
+	Local cD   := ""
+	Local cPs  := ""
+	Local aM   := Nil
+	Local xR   := Nil
+	Local nR   := 0
+	Local nAc  := 0
+	Local lVz  := .F.
+
+	For nI := 1 To Len(aKid)
+		aK := aKid[nI]
+		If aK[ND_TAG] == ""
+			If Len(AllTrim(StrTran(StrTran(StrTran(aK[ND_TXT], Chr(9), " "), Chr(10), " "), Chr(13), " "))) > 0
+				Return Nil
+			EndIf
+			Loop
+		EndIf
+		cD  := aK[ND_CS]["display"]
+		cPs := aK[ND_CS]["position"]
+		If cD == "none" .Or. cPs == "absolute" .Or. cPs == "fixed"
+			Loop
+		EndIf
+		If aK[ND_CS]["float"] == "left" .Or. aK[ND_CS]["float"] == "right"
+			Return Nil
+		EndIf
+		If .Not. (cD == "block" .Or. cD == "list-item" .Or. cD == "table") .Or. aK[ND_TAG] == "img"
+			Return Nil
+		EndIf
+		aM := ::Marg(aK[ND_CS], 0)
+		// bloco vazio: as duas margens dele entram no colapso e a busca segue no proximo irmao
+		If ::BlocoNulo(aK)
+			nAc := JcHtmLvCo(JcHtmLvCo(nAc, aM[1]), aM[3])
+			lVz := .T.
+			Loop
+		EndIf
+		nR := JcHtmLvCo(nAc, aM[1])
+		If ::CanCol(aK)
+			xR := ::FMrg(aK)
+			If ValType(xR) == "N"
+				nR := JcHtmLvCo(nR, xR)
+			EndIf
+		EndIf
+		Return nR
+	Next nI
+	If lVz
+		Return nAc
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} LBox
+Caixa de bloco: fundo, conteudo e bordas. Devolve a altura da caixa de borda.
+/*/
+Method LBox( aNo, nBx, nBy, nBw, nAvW, aE ) Class Layout
+
+	Local oCs  := aNo[ND_CS]
+	Local nCw  := Max(nBw - aE[ED_PL] - aE[ED_PR] - aE[ED_BL] - aE[ED_BR], 0)
+	Local nCx  := nBx + aE[ED_BL] + aE[ED_PL]
+	Local nCy  := nBy + aE[ED_BT] + aE[ED_PT]
+	Local nCh  := 0
+	Local nBh  := 0
+	Local nVer := aE[ED_PT] + aE[ED_PB] + aE[ED_BT] + aE[ED_BB]
+	Local aPr  := ::Prof(oCs)
+	Local xH   := aPr[1]
+	Local xMh  := aPr[2]
+	Local nSp  := 0
+	Local aF   := {}
+	Local lBb  := aPr[3]
+	Local nFh  := ::nForceH
+	Local cDs  := aPr[4]
+	Local nHin := -1
+	Local aRec := {}
+	Local nBgIx := 0
+	Local nBgEn := 0
+	Local aDec  := {}
+	Local aRad  := Nil
+	Local aClip := Nil
+	Local lClip := aPr[5]
+	Local nBd0  := 0
+	Local nLi   := ::nLiNo
+	Local cMk   := ""
+	Local nMw   := 0
+	Local nDe0  := Len(::aOps) + 1
+	Local cWm   := aPr[6]
+	Local nRotT := aPr[7]
+	Local nWp   := 0
+	Local nDeV  := 0
+	Local nPc0  := ::nPcH
+	Local lCb   := ::lCbot
+	Local nTr   := 0
+
+	// height em %: vale a altura (definida) do bloco que contem; com altura indefinida segue como auto
+	If ValType(xH) == "C" .And. JcHtmLvPc(xH) .And. ::nPcH >= 0
+		xH := ::oU:Res(xH, ::nPcH)
+	EndIf
+	::lCbot := .F.
+	::nLiNo := 0
+	::nForceH := -1
+	If nFh >= 0
+		nHin := Max(nFh - nVer, 0)
+	ElseIf ValType(xH) == "N"
+		If lBb
+			nHin := Max(xH - nVer, 0)
+		Else
+			nHin := xH
+		EndIf
+	EndIf
+	If .Not. aPr[8]
+		aRec := {nBx + aE[ED_BL], nBy + aE[ED_BT], nBw - aE[ED_BL] - aE[ED_BR], 0, {}, ::nCell}
+		AAdd(::aCb, aRec)
+	EndIf
+
+	If aPr[9]
+		nBgIx := ::Decor(oCs, nBx, nBy, nBw, aDec)
+		nBgEn := ::nBgEnd
+		If ::nCell == 0 .And. nBgIx > 0 .And. .Not. (oCs["position"] == "static") .And. ValType(oCs["background-color"]) == "N" .And. oCs["background-color"] >= 0
+			For nDeV := nBgIx To nBgEn
+				If ::aOps[nDeV][OP_TYP] == "R" .And. Len(::aOps[nDeV]) < 9
+					AAdd(::aCover, ::aOps[nDeV])
+				EndIf
+			Next nDeV
+			nDeV := 0
+		EndIf
+	Else
+		nBgEn := Len(::aOps)
+	EndIf
+	If aPr[11]
+		aF := ::Fnt(oCs)
+		cMk := oCs["list-style-type"]
+		If cMk == "disc" .Or. cMk == "square"
+			AAdd(::aOps, {"T", nCx - 12, nCy + ((aF[4] - (aF[5] + aF[6])) / 2) + aF[5], 6, aF[1], aF[2], aF[7], 0, Chr(149)})
+		ElseIf cMk == "circle"
+			AAdd(::aOps, {"T", nCx - 12, nCy + ((aF[4] - (aF[5] + aF[6])) / 2) + aF[5], 6, aF[1], aF[2], aF[7], 0, "o"})
+		Else
+			cMk := JcHtmLvLi(Max(nLi, 1), cMk) + "."
+			nMw := ::oMet:LargTxt(cMk, aF[1], aF[9])
+			AAdd(::aOps, {"T", nCx - 4 - nMw, nCy + ((aF[4] - (aF[5] + aF[6])) / 2) + aF[5], nMw, aF[1], aF[2], aF[7], 0, cMk})
+		EndIf
+	EndIf
+
+	If lClip
+		aClip := {"C", nBx + aE[ED_BL], nBy + aE[ED_BT], Max(nBw - aE[ED_BL] - aE[ED_BR], 0), 0, Nil}
+		AAdd(::aOps, aClip)
+		::nClipN++
+	EndIf
+	::nPcH := nHin
+	::nFxMn := -1
+	If aNo[ND_TAG] == "img"
+		nCh := ::ImgBox(aNo, nCx, nCy, nCw, nHin)
+	ElseIf cDs == "flex" .Or. cDs == "inline-flex"
+		If nHin < 0 .And. ValType(xMh) == "N" .And. xMh > 0
+			// altura minima definida: a linha unica do flex ocupa o minimo (itens centrados/esticados nela)
+			::nFxMn := xMh
+			If lBb
+				::nFxMn := Max(xMh - nVer, 0)
+			EndIf
+		EndIf
+		nCh := ::oFl:Flex(aNo, nCx, nCy, nCw, nHin)
+	ElseIf cDs == "grid" .Or. cDs == "inline-grid"
+		nCh := ::oFl:Grid(aNo, nCx, nCy, nCw, nHin)
+	ElseIf Left(cWm, 8) == "vertical"
+		// escrita vertical: o texto e disposto na horizontal com a largura igual a altura da caixa e depois girado 90 graus
+		nWp := nHin
+		If nWp < 0
+			nWp := 400
+		EndIf
+		nDeV := Len(::aOps) + 1
+		nCh  := ::LKids(aNo[ND_KID], 0, 0, nWp, oCs)
+		If Len(::aOps) >= nDeV
+			::RotOps(nDeV, Len(::aOps), 0, 0, 90)
+			::ShiftOps(nDeV, Len(::aOps), nCx + nCw, nCy)
+		EndIf
+		nCh := nWp
+	Else
+		nCh := ::LKids(aNo[ND_KID], nCx, nCy, nCw, oCs)
+		If lCb .And. .Not. (ValType(xH) == "N") .And. nFh < 0 .And. .Not. (ValType(xMh) == "N" .And. xMh > 0) .And. ::nTrM > 0
+			nTr := Min(::nTrM, nCh)
+			nCh -= nTr
+		EndIf
+	EndIf
+	::nPcH := nPc0
+	If lClip
+		::nClipN--
+	EndIf
+	nBh := nCh + nVer
+	If ValType(xH) == "N"
+		nSp := xH
+		If .Not. lBb
+			nSp += nVer
+		EndIf
+		If nCh + nVer > nSp + 1 .And. .Not. lClip .And. ::nCell == 0 .And. ::nClipN == 0
+			::nOvfl := Max(::nOvfl, JcHtmLvTi(::aOps, nDe0))
+		EndIf
+		nBh := nSp
+	EndIf
+	If nFh >= 0
+		nBh := nFh
+	EndIf
+	If ValType(xMh) == "N" .And. xMh > 0
+		nSp := xMh
+		If .Not. lBb
+			nSp += nVer
+		EndIf
+		nBh := Max(nBh, nSp)
+	EndIf
+	If aPr[10]
+		aRad := ::Rad(oCs, nBw, nBh)
+	EndIf
+	If Len(aDec) > 0
+		::DecFin(oCs, aDec, nBw, nBh, aRad)
+	EndIf
+	If ValType(aClip) == "A"
+		aClip[5] := Max(nBh - aE[ED_BT] - aE[ED_BB], 0)
+		aClip[6] := aRad
+		AAdd(::aOps, {"E", 0, 0})
+	EndIf
+	If aNo[ND_TAG] == "svg" .And. aNo[ND_ATT]:hasProperty("data-cod")
+		AAdd(::aOps, {"Z", nCx, nCy, nCw, Max(nBh - nVer, 0), aNo[ND_ATT]["data-cod"]})
+	EndIf
+	nBd0 := Len(::aOps)
+	If aE[ED_BT] > 0 .Or. aE[ED_BR] > 0 .Or. aE[ED_BB] > 0 .Or. aE[ED_BL] > 0
+		::Borders(oCs, nBx, nBy, nBw, nBh, aE, .F., aRad)
+	EndIf
+	::nBgOp  := nBgIx
+	::nBgEnd := nBgEn
+	::nBdEnd := Len(::aOps)
+	::nBdN   := Len(::aOps) - nBd0
+	If Len(aRec) > 0
+		::oFl:FlushAbs(aRec, nBh - aE[ED_BT] - aE[ED_BB])
+		ASize(::aCb, Len(::aCb) - 1)
+	EndIf
+	If nRotT <> 0 .And. Len(::aOps) >= nDe0
+		::RotOps(nDe0, Len(::aOps), nBx + (nBw / 2), nBy + (nBh / 2), nRotT)
+	EndIf
+	If oCs["opacity"] < 1 .And. Len(::aOps) >= nDe0
+		::Alpha(nDe0, Len(::aOps), Max(oCs["opacity"], 0))
+	EndIf
+	::nTrOut := nTr
+
+Return nBh
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvTi
+Base mais baixa do texto e das imagens desenhados a partir da operacao nDe.
+/*/
+Static Function JcHtmLvTi(aOps, nDe)
+
+	Local nMax := 0
+	Local nI   := 0
+
+	For nI := nDe To Len(aOps)
+		If aOps[nI][OP_TYP] == "T"
+			nMax := Max(nMax, aOps[nI][OP_Y])
+		ElseIf aOps[nI][OP_TYP] == "I"
+			nMax := Max(nMax, aOps[nI][OP_Y] + aOps[nI][5])
+		EndIf
+	Next nI
+
+Return nMax
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvCe
+O filho da linha de tabela e uma celula? Alem de table-cell, o navegador embrulha numa celula anonima o filho de linha com
+display de bloco (td{display:block}, comum em e-mail responsivo e em template com marcador no display); fora de fluxo nao.
+/*/
+Static Function JcHtmLvCe(oCs)
+
+	Local cD := oCs["display"]
+
+	If cD == "table-cell"
+		Return .T.
+	EndIf
+	If oCs["float"] == "left" .Or. oCs["float"] == "right" .Or. oCs["position"] == "absolute" .Or. oCs["position"] == "fixed"
+		Return .F.
+	EndIf
+
+Return ("," + cD + "," $ ",block,inline-block,list-item,inline,flex,inline-flex,grid,inline-grid,flow-root,")
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} TxtAtoms
+Quebra um texto em atomos (palavras, espacos e quebras de linha) com a fonte do estilo.
+/*/
+Method TxtAtoms( cTxt, oCs, aOut, lInteiro ) Class Layout
+
+	Local aF    := Nil
+	Local cWs   := ""
+	Local cTr   := ""
+	Local nLs   := 0
+	Local nWs   := 0
+	Local nKr   := 0
+	Local nSpW  := 0
+	Local lPre  := .F.
+	Local cT    := cTxt
+	Local nPos  := 1
+	Local nL    := 0
+	Local nSp1  := 0
+	Local nLn   := 0
+	Local aLn   := {}
+	Local cLn   := ""
+	Local xSid  := oCs["__sid"]
+	Local cKey  := ""
+	Local aCh   := Nil
+	Local nXi   := 0
+	Local nN0   := 0
+	Local xPre  := Nil
+
+	// lInteiro: texto alternativo de imagem, que o navegador nao quebra no hifen
+	Default lInteiro := .F.
+
+	// mesmo estilo compartilhado e mesmo texto geram os mesmos atomos (atomos nao sao alterados depois): reaproveita
+	If ValType(xSid) == "N" .And. xSid > 0
+		// texto longo (paragrafo, relatorio) entra pela assinatura: tabelas medem e depois montam, e a pagina larga monta duas vezes
+		If Len(cTxt) <= 160
+			cKey := cValToChar(xSid) + "|" + cTxt
+		Else
+			cKey := cValToChar(xSid) + "#" + MD5(cTxt, 2)
+		EndIf
+		If lInteiro
+			cKey := "A" + cKey
+		EndIf
+		If ::oTxC:hasProperty(cKey)
+			aCh := ::oTxC[cKey]
+			For nXi := 1 To Len(aCh)
+				AAdd(aOut, aCh[nXi])
+			Next nXi
+			Return Nil
+		EndIf
+		nN0 := Len(aOut)
+	EndIf
+	aF   := ::Fnt(oCs)
+	cWs  := oCs["white-space"]
+	cTr  := oCs["text-transform"]
+	nLs  := oCs["letter-spacing"]
+	nWs  := oCs["word-spacing"]
+	// o espaco entre palavras tambem recebe o letter-spacing, como no Chrome
+	nSpW := ::oMet:LargTxt(" ", aF[1], aF[9]) + nWs + nLs
+	lPre := (cWs == "pre" .Or. cWs == "pre-wrap" .Or. cWs == "pre-line")
+	// espaco preservado leva "P" (nao se junta com o vizinho)
+	If cWs == "pre" .Or. cWs == "pre-wrap"
+		xPre := "P"
+	EndIf
+	If cTr == "uppercase"
+		cT := Upper(cT)
+	ElseIf cTr == "lowercase"
+		cT := Lower(cT)
+	ElseIf cTr == "capitalize"
+		cT := JcHtmLvCap(cT)
+	EndIf
+
+	If lPre
+		// avanco de pagina (Chr(12), comum em relatorio .rel) nao ocupa coluna no Chrome
+		cT := StrTran(StrTran(cT, Chr(13), ""), Chr(12), "")
+		If Chr(9) $ cT
+			cT := JcHtmLvTb(cT)
+		EndIf
+		aLn := JcHtmLvSp(cT, Chr(10))
+	Else
+		cT := StrTran(StrTran(StrTran(StrTran(cT, Chr(9), " "), Chr(10), " "), Chr(13), " "), Chr(12), " ")
+		While "  " $ cT
+			cT := StrTran(cT, "  ", " ")
+		EndDo
+		aLn := {cT}
+	EndIf
+
+	For nLn := 1 To Len(aLn)
+		cLn  := aLn[nLn]
+		nPos := 1
+		nL   := Len(cLn)
+		While nPos <= nL
+			nSp1 := At(" ", cLn, nPos)
+			If nSp1 == nPos
+				// kerning do par que envolve o espaco (ex.: "A " e " T"), como o Chrome faz na linha inteira
+				nKr := 0
+				// so Arial e Times (faces 1 a 8) tem pares de kerning
+				If aF[1] <= 8
+					If nPos > 1
+						nKr += ::oMet:Kern(aF[1], SubStr(cLn, nPos - 1, 1), " ")
+					EndIf
+					If nPos < nL
+						nKr += ::oMet:Kern(aF[1], " ", SubStr(cLn, nPos + 1, 1))
+					EndIf
+				EndIf
+				AAdd(aOut, {2, " ", nSpW + ((nKr * aF[9]) / 1000), aF[1], aF[2], aF[9], aF[7], aF[8], aF[4], aF[5], aF[6], xPre, aF[3]})
+				nPos++
+			ElseIf nSp1 == 0
+				JcHtmLvHf(aOut, SubStr(cLn, nPos), aF, nLs, ::oMet, lInteiro)
+				nPos := nL + 1
+			Else
+				JcHtmLvHf(aOut, SubStr(cLn, nPos, nSp1 - nPos), aF, nLs, ::oMet, lInteiro)
+				nPos := nSp1
+			EndIf
+		EndDo
+		If lPre .And. nLn < Len(aLn)
+			AAdd(aOut, {3, "", 0, aF[1], aF[2], aF[9], aF[7], aF[8], aF[4], aF[5], aF[6], Nil, aF[3]})
+		EndIf
+	Next nLn
+	If Len(cKey) > 0
+		aCh := {}
+		For nXi := nN0 + 1 To Len(aOut)
+			AAdd(aCh, aOut[nXi])
+		Next nXi
+		::oTxC[cKey] := aCh
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvWd
+Atomo de palavra.
+/*/
+Static Function JcHtmLvWd(cW, aF, nLs, oMet)
+
+	Local nW := oMet:LargTxt(cW, aF[1], aF[9]) + (nLs * Len(cW))
+
+Return {1, cW, nW, aF[1], aF[2], aF[9], aF[7], aF[8], aF[4], aF[5], aF[6], Nil, aF[3]}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvCap
+Primeira letra de cada palavra em maiuscula.
+/*/
+Static Function JcHtmLvCap(cT)
+
+	Local cOut := ""
+	Local nI   := 0
+	Local lIni := .T.
+	Local cC   := ""
+
+	For nI := 1 To Len(cT)
+		cC := SubStr(cT, nI, 1)
+		If lIni
+			cOut += Upper(cC)
+		Else
+			cOut += cC
+		EndIf
+		lIni := (cC == " " .Or. cC == Chr(9) .Or. cC == Chr(10))
+	Next nI
+
+Return cOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvSp
+Divide um texto por um separador (mantem partes vazias).
+/*/
+Static Function JcHtmLvSp(cT, cSep)
+
+	Local aOut := {}
+	Local nP   := 1
+	Local nQ   := 0
+
+	nQ := At(cSep, cT, nP)
+	While nQ > 0
+		AAdd(aOut, SubStr(cT, nP, nQ - nP))
+		nP := nQ + Len(cSep)
+		nQ := At(cSep, cT, nP)
+	EndDo
+	AAdd(aOut, SubStr(cT, nP))
+
+Return aOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} AtomImg
+Atomo de imagem (largura/altura do estilo ou dos atributos).
+/*/
+Method AtomImg( aNo ) Class Layout
+
+	Local oCs := aNo[ND_CS]
+	Local aF  := ::Fnt(oCs)
+	Local nW  := 0
+	Local nH  := 0
+	Local cSr := JcHtmLvAt(aNo, "src")
+	Local aM  := {}
+	Local cTp := "I"
+	Local aDm := Nil
+	Local lRuim := .F.
+	Local aE    := ::Edges(oCs, ::nAv)
+	Local nEsq  := aE[ED_PL] + aE[ED_BL]
+	Local nDir  := aE[ED_PR] + aE[ED_BR]
+	Local nSup  := aE[ED_PT] + aE[ED_BT]
+	Local nInf  := aE[ED_PB] + aE[ED_BB]
+	Local xFlt  := Nil
+	Local xWi   := oCs["width"]
+	Local xMxW  := oCs["max-width"]
+	Local lPcW  := (ValType(xWi) == "C" .And. JcHtmLvPc(xWi))
+	Local nBdW  := 0
+	Local nBdH  := 0
+	Local aTam  := {}
+	Local aLim  := {}
+	Local cZm   := ""
+	Local lWdef := .F.
+	Local lHdef := .F.
+
+	If aNo[ND_TAG] == "svg"
+		cSr := JcHtmLvAt(aNo, "data-cod")
+		cTp := "Z"
+	EndIf
+
+	// medida em % durante a medicao de conteudo: a imagem nao forca a largura (como no navegador, entra com zero no minimo)
+	If ::lMeas .And. (lPcW .Or. (ValType(xMxW) == "C" .And. JcHtmLvPc(xMxW)))
+		cZm := "ZMIN"
+	EndIf
+	If JcHtmLvPc(xWi) .And. .Not. (::lMeas .And. lPcW)
+		nW := ::oU:Res(xWi, ::nAv)
+	EndIf
+	If JcHtmLvPc(oCs["height"])
+		nH := ::oU:Res(oCs["height"], Max(::nPcH, 0))
+	EndIf
+	If oCs["box-sizing"] == "border-box"
+		If nW > 0
+			nW := Max(nW - nEsq - nDir, 0)
+		EndIf
+		If nH > 0
+			nH := Max(nH - nSup - nInf, 0)
+		EndIf
+	EndIf
+	lWdef := (nW > 0)
+	lHdef := (nH > 0)
+	If (nW <= 0 .Or. nH <= 0) .And. ValType(cSr) == "C" .And. Len(cSr) > 0 .And. (cTp == "I" .Or. Left(cSr, 4) == "BAR;")
+		If cTp == "I"
+			aDm := JcHtmLvDm(cSr, ::cBase)
+		Else
+			// codigo de barras: o svg tem o tamanho que o JsBarcode daria (largura e altura no fim do desenho)
+			aDm := StrTokArr(cSr, ";")
+			aDm := {Val(aDm[9]), Val(aDm[10])}
+		EndIf
+		lRuim := .Not. (ValType(aDm) == "A")
+		If ValType(aDm) == "A"
+			If nW <= 0 .And. nH <= 0
+				nW := aDm[1] * 0.75
+				nH := aDm[2] * 0.75
+			ElseIf nW <= 0
+				nW := (nH * aDm[1]) / aDm[2]
+			Else
+				nH := (nW * aDm[2]) / aDm[1]
+			EndIf
+		EndIf
+	EndIf
+	If lRuim .And. ::lQuirks .And. (nW > 0 .Or. nH > 0)
+		// sem DOCTYPE o navegador guarda a caixa da medida informada (quadrada se so houver uma)
+		lRuim := .F.
+	EndIf
+	If lRuim
+		// imagem quebrada sem as duas medidas: 16 x 16 px sem alt (icone do navegador), nada com alt="" (com alt, ver Atoms)
+		If aNo[ND_ATT]:hasProperty("alt")
+			nW := 0
+			nH := 0
+		Else
+			nW := 12
+			nH := 12
+		EndIf
+	EndIf
+	If nW <= 0
+		nW := nH
+	EndIf
+	If nH <= 0
+		nH := nW
+	EndIf
+	If .Not. (ValType(cSr) == "C")
+		cSr := ""
+	EndIf
+	// min-width, max-width, min-height e max-height (CSS 2.1, 10.4)
+	If .Not. lRuim .And. nW > 0 .And. nH > 0
+		If oCs["box-sizing"] == "border-box"
+			nBdW := nEsq + nDir
+			nBdH := nSup + nInf
+		EndIf
+		aLim := {JcHtmImVl(::oU, oCs["min-width"], ::nAv, nBdW, ::lMeas), JcHtmImVl(::oU, xMxW, ::nAv, nBdW, ::lMeas),;
+		         JcHtmImVl(::oU, oCs["min-height"], ::nPcH, nBdH, .F.), JcHtmImVl(::oU, oCs["max-height"], ::nPcH, nBdH, .F.)}
+		aTam := JcHtmImLm(nW, nH, aLim, lWdef, lHdef)
+		nW   := aTam[1]
+		nH   := aTam[2]
+	EndIf
+
+	aM := ::Marg(oCs, ::nAv)
+
+	// filter: brightness(0) pinta a imagem de uma cor so (preto; com invert(1), branco), mantendo a transparencia
+	xFlt := oCs["filter"]
+	If cTp == "I" .And. ValType(xFlt) == "C" .And. "brightness(0)" $ xFlt .And. Len(cSr) > 0
+		If "invert(1)" $ xFlt .Or. "invert(100%)" $ xFlt
+			cSr := "FLT1;" + cSr
+		Else
+			cSr := "FLT0;" + cSr
+		EndIf
+	EndIf
+	// padding e borda entram no espaco ocupado na linha e deslocam o desenho (o navegador reserva a caixa inteira)
+	// a caixa com as margens se apoia na linha de base (como no Chrome): a margem de baixo conta acima dela, nao abaixo
+	If lRuim
+		nEsq := 0
+		nDir := 0
+		nSup := 0
+		nInf := 0
+	EndIf
+
+Return {4, "", nW + aM[4] + aM[2] + nEsq + nDir, aF[1], aF[2], aF[9], aF[7], aF[8], nH + aM[1] + aM[3] + nSup + nInf, nH + aM[1] + aM[3] + nSup + nInf, 0, {cTp, cSr, nH, aM[4] + nEsq, nW, aM[3] + nInf, oCs["opacity"], lRuim, cZm}, aF[3]}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmImVl
+Valor em pontos de um limite de tamanho da imagem (-1 = sem limite). Percentual sem base definida nao limita.
+/*/
+Static Function JcHtmImVl(oU, xV, nBase, nBorda, lMeas)
+
+	Local nR := -1
+
+	If JcHtmLvPc(xV) .And. .Not. (ValType(xV) == "C" .And. (lMeas .Or. nBase < 0))
+		nR := Max(oU:Res(xV, nBase) - nBorda, 0)
+	EndIf
+
+Return nR
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmImLm
+Aplica os limites {minW, maxW, minH, maxH} ao tamanho da imagem. Sem largura nem altura no estilo a proporcao e mantida;
+com uma delas informada, so a outra (automatica) acompanha.
+/*/
+Static Function JcHtmImLm(nW, nH, aLim, lWdef, lHdef)
+
+	Local nAnt := nW
+
+	If .Not. lWdef .And. .Not. lHdef
+		If aLim[2] >= 0 .And. nW > aLim[2]
+			nH := (nH * aLim[2]) / nW
+			nW := aLim[2]
+		EndIf
+		If aLim[4] >= 0 .And. nH > aLim[4]
+			nW := (nW * aLim[4]) / nH
+			nH := aLim[4]
+		EndIf
+		If aLim[1] > 0 .And. nW > 0 .And. nW < aLim[1]
+			nH := (nH * aLim[1]) / nW
+			nW := aLim[1]
+		EndIf
+		If aLim[3] > 0 .And. nH > 0 .And. nH < aLim[3]
+			nW := (nW * aLim[3]) / nH
+			nH := aLim[3]
+		EndIf
+		Return {nW, nH}
+	EndIf
+	If aLim[2] >= 0
+		nW := Min(nW, aLim[2])
+	EndIf
+	nW := Max(nW, aLim[1])
+	If .Not. lHdef .And. nAnt > 0
+		nH := (nH * nW) / nAnt
+	EndIf
+	nAnt := nH
+	If aLim[4] >= 0
+		nH := Min(nH, aLim[4])
+	EndIf
+	nH := Max(nH, aLim[3])
+	If .Not. lWdef .And. nAnt > 0
+		nW := (nW * nH) / nAnt
+	EndIf
+
+Return {nW, nH}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmImZr
+Parte da largura de um atomo que nao conta no minimo de conteudo (imagem com medida em %).
+/*/
+Static Function JcHtmImZr(aA)
+
+	Local xEx := aA[AT_EXT]
+
+	If ValType(xEx) == "A" .And. Len(xEx) >= 9 .And. ValType(xEx[9]) == "C" .And. xEx[9] == "ZMIN"
+		Return xEx[5]
+	EndIf
+
+Return 0
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} ImgBloco
+Imagem display:block: a posicao horizontal e a da linha de texto (align do pai), mas ela ocupa so a propria caixa, sem o
+espaco dos descendentes da fonte que uma linha teria. Devolve a altura ocupada.
+/*/
+Method ImgBloco( aNo, nX, nY, nW, oCs ) Class Layout
+
+	Local nDe  := Len(::aOps) + 1
+	Local nH   := ::LRun({aNo}, nX, nY, nW, oCs)
+	Local nAv0 := ::nAv
+	Local aAt  := {}
+	Local aEx  := {}
+	Local aM   := {}
+	Local nDx  := 0
+
+	If nH > 0 .And. Len(::aOps) == nDe .And. (::aOps[nDe][OP_TYP] == "I" .Or. ::aOps[nDe][OP_TYP] == "Z")
+		::nAv := nW
+		aAt := ::AtomImg(aNo)
+		::nAv := nAv0
+		aEx := aAt[AT_EXT]
+		// margin auto numa imagem em bloco: centraliza (as duas margens) ou encosta a direita (so a esquerda)
+		aM := ::Marg(aNo[ND_CS], nW)
+		If aM[5] .And. nW > aAt[AT_W]
+			nDx := nW - aAt[AT_W]
+			If aM[6]
+				nDx := nDx / 2
+			EndIf
+			nDx := (nX + nDx + aEx[4]) - ::aOps[nDe][OP_X]
+		EndIf
+		::ShiftOps(nDe, nDe, nDx, (nY + aAt[AT_LH] - aEx[6] - aEx[3]) - ::aOps[nDe][OP_Y])
+		nH := aAt[AT_LH]
+	EndIf
+
+Return nH
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} ImgBox
+Desenha uma imagem que e a propria caixa (item de flex ou grid, flutuante): ocupa a area de conteudo. Devolve a altura.
+/*/
+Method ImgBox( aNo, nCx, nCy, nCw, nHin ) Class Layout
+
+	Local nAv0 := ::nAv
+	Local aAt  := {}
+	Local aEx  := {}
+	Local nH   := nHin
+
+	::nAv := nCw
+	aAt := ::AtomImg(aNo)
+	::nAv := nAv0
+	aEx := aAt[12]
+	If aEx[8] .Or. aEx[5] <= 0 .Or. aEx[3] <= 0
+		Return 0
+	EndIf
+	If nH < 0
+		nH := (nCw * aEx[3]) / aEx[5]
+	EndIf
+	If nCw > 0 .And. nH > 0
+		AAdd(::aOps, {aEx[1], nCx, nCy, nCw, nH, aEx[2]})
+	EndIf
+
+Return nH
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} AtomBox
+Atomo de caixa inline-block: faz o layout na origem e guarda a faixa de operacoes para deslocar depois.
+/*/
+Method AtomBox( aNo ) Class Layout
+
+	Local aFl0 := {}
+	Local nFb0 := 0
+	Local oCs  := aNo[ND_CS]
+	Local aF   := ::Fnt(oCs)
+	Local aE   := ::Edges(oCs, ::nAv)
+	Local aMm  := ::MMb(aNo)
+	Local nPad := aE[ED_PL] + aE[ED_PR] + aE[ED_BL] + aE[ED_BR]
+	Local nW   := 0
+	Local nH   := 0
+	Local nDe  := 0
+	Local nAte := 0
+	Local aM   := ::Marg(oCs, ::nAv)
+	Local nBs0 := ::nLBas
+	Local nBl  := 0
+
+	// largura em % de uma caixa inline-block: na medicao de conteudo (nAv fica 100000) vale como auto, como no navegador
+	If JcHtmLvPc(oCs["width"]) .And. .Not. ::lMeas
+		nW := ::oU:Res(oCs["width"], ::nAv)
+		If .Not. (oCs["box-sizing"] == "border-box")
+			nW += nPad
+		EndIf
+	Else
+		nW := Min(aMm[2] - aM[4] - aM[2], Max(::nAv - aM[4] - aM[2], nPad))
+	EndIf
+	nW := Max(nW, nPad)
+	If ::lMeas
+		Return {4, "", nW + aM[4] + aM[2], aF[1], aF[2], aF[9], aF[7], aF[8], 0, 0, 0, Nil, aF[3]}
+	EndIf
+	nDe := Len(::aOps) + 1
+	::nCell++
+	aFl0 := ::aFl
+	nFb0 := ::nFlBot
+	::aFl    := {}
+	::nFlBot := 0
+	::nLBas := -1
+	nH := Max(::LBox(aNo, 0, 0, nW, ::nAv, aE), 0)
+	nH := Max(nH, ::nFlBot)
+	// linha de base da caixa inline-block = a da ultima linha de texto (sem recorte); sem texto, a borda de baixo
+	nBl := nH
+	If ::nLBas >= 0 .And. ::nLBas <= nH .And. oCs["overflow"] == "visible"
+		nBl := ::nLBas
+	EndIf
+	::nLBas  := nBs0
+	::aFl    := aFl0
+	::nFlBot := nFb0
+	::nCell--
+	nAte := Len(::aOps)
+
+Return {4, "", nW + aM[4] + aM[2], aF[1], aF[2], aF[9], aF[7], aF[8], nH + aM[1] + aM[3], nBl + aM[1], (nH - nBl) + aM[3], {"B", nDe, nAte, nBl, aM[4]}, aF[3]}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Atoms
+Gera os atomos de um no inline (texto, br, img, caixa inline-block ou elemento inline com filhos).
+/*/
+Method Atoms( aNo, aOut ) Class Layout
+
+	Local oCs := aNo[ND_CS]
+	Local cD  := ""
+	Local cT  := ""
+	Local aF  := {}
+	Local aKd := aNo[ND_KID]
+	Local nI  := 0
+	Local aCx := Nil
+	Local xVa := Nil
+	Local nD  := 0
+
+	If aNo[ND_TAG] == ""
+		::TxtAtoms(aNo[ND_TXT], oCs, @aOut)
+		Return Nil
+	EndIf
+	cD := oCs["display"]
+	If cD == "none"
+		Return Nil
+	EndIf
+	cT := aNo[ND_TAG]
+	If cT == "br"
+		aF := ::Fnt(oCs)
+		AAdd(aOut, {3, "", 0, aF[1], aF[2], aF[9], aF[7], aF[8], aF[4], aF[5], aF[6], Nil, aF[3]})
+		Return Nil
+	EndIf
+	If cT == "img" .Or. (cT == "svg" .And. aNo[ND_ATT]:hasProperty("data-cod"))
+		aF := ::AtomImg(aNo)
+		If aF[12][8] .And. aNo[ND_ATT]:hasProperty("alt") .And. Len(JcHtmLvAt(aNo, "alt")) > 0
+			// imagem que nao carregou com texto alternativo: o navegador mostra o texto na linha, sem reservar o tamanho
+			::TxtAtoms(JcHtmLvAt(aNo, "alt"), oCs, @aOut, .T.)
+		Else
+			xVa := oCs["vertical-align"]
+			If ValType(xVa) == "C" .And. xVa == "middle"
+				// o meio da imagem fica na altura do meio das letras minusculas (0,26 da fonte acima da linha de base)
+				nD := (aF[AT_ASC] / 2) - (aF[AT_PT] * 0.26)
+				aF[AT_ASC]    := aF[AT_ASC] - nD
+				aF[AT_DSC]    := nD
+				aF[AT_EXT][6] := aF[AT_EXT][6] - nD
+			EndIf
+			AAdd(aOut, aF)
+		EndIf
+		Return Nil
+	EndIf
+	If cD == "inline-block" .Or. cD == "inline-table" .Or. cD == "inline-flex" .Or. cD == "inline-grid"
+		AAdd(aOut, ::AtomBox(aNo))
+		Return Nil
+	EndIf
+	// elemento inline com fundo, borda, espaco lateral ou position: relative: marcadores de inicio e fim na linha
+	If cD == "inline"
+		aCx := ::CaixaIn(oCs)
+	EndIf
+	If ValType(aCx) == "A"
+		AAdd(aOut, JcHtmLvMc(5, aCx[5] + aCx[2][ED_BL] + aCx[2][ED_PL], aCx))
+	EndIf
+	For nI := 1 To Len(aKd)
+		::Atoms(aKd[nI], @aOut)
+	Next nI
+	If ValType(aCx) == "A"
+		AAdd(aOut, JcHtmLvMc(6, aCx[2][ED_PR] + aCx[2][ED_BR] + aCx[6], aCx))
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvSl
+Divide uma palavra em pedacos que cabem em nW (para overflow-wrap: break-word / word-break: break-all).
+/*/
+Static Function JcHtmLvSl(aA, nW, oMet)
+
+	Local aOut := {}
+	Local cW   := aA[AT_TXT]
+	Local nI   := 0
+	Local nAc  := 0
+	Local nCw  := 0
+	Local cCh  := ""
+	Local cAc  := ""
+	Local aN   := {}
+
+	For nI := 1 To Len(cW)
+		cCh := SubStr(cW, nI, 1)
+		nCw := (oMet:Larg(aA[AT_FACE], Asc(cCh)) * aA[AT_PT]) / 1000
+		If nAc + nCw > nW .And. Len(cAc) > 0
+			aN := AClone(aA)
+			aN[AT_TXT] := cAc
+			aN[AT_W]   := nAc
+			AAdd(aOut, aN)
+			cAc := ""
+			nAc := 0
+		EndIf
+		cAc += cCh
+		nAc += nCw
+	Next nI
+	If Len(cAc) > 0
+		aN := AClone(aA)
+		aN[AT_TXT] := cAc
+		aN[AT_W]   := nAc
+		AAdd(aOut, aN)
+	EndIf
+
+Return aOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvDu
+O espaco aNovo repete o anterior? So quando os dois sao espacos normais (nao preservados).
+/*/
+Static Function JcHtmLvDu(aAnt, aNovo)
+
+Return aAnt[AT_KIND] == 2 .And. .Not. (ValType(aAnt[AT_EXT]) == "C") .And. .Not. (ValType(aNovo[AT_EXT]) == "C")
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvMk
+Monta uma linha {atomos, largura, ascendente, descendente} (sem espacos no fim) com a regua do bloco (strut).
+/*/
+Static Function JcHtmLvMk(aCur, aStrut)
+
+	Local nW  := 0
+	Local nA  := aStrut[1]
+	Local nD  := aStrut[2]
+	Local nI  := 0
+	Local aA  := {}
+	Local nAs := 0
+	Local nDs := 0
+	Local nHl := 0
+
+	// espacos do fim saem, mesmo com marcador de caixa inline depois deles
+	nI := Len(aCur)
+	While nI > 0
+		If aCur[nI][AT_KIND] == 2
+			ADel(aCur, nI)
+			ASize(aCur, Len(aCur) - 1)
+		ElseIf .Not. (aCur[nI][AT_KIND] >= 5)
+			Exit
+		EndIf
+		nI--
+	EndDo
+	For nI := 1 To Len(aCur)
+		aA := aCur[nI]
+		nW += aA[AT_W]
+		If aA[AT_KIND] == 4
+			nA := Max(nA, aA[AT_ASC])
+			nD := Max(nD, aA[AT_DSC])
+		ElseIf aA[AT_KIND] < 5
+			nHl := (aA[AT_LH] - (aA[AT_ASC] + aA[AT_DSC])) / 2
+			nAs := nHl + aA[AT_ASC]
+			nDs := aA[AT_LH] - nAs
+			nA  := Max(nA, nAs)
+			nD  := Max(nD, nDs)
+		EndIf
+	Next nI
+
+Return {aCur, nW, nA, nD}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvHf
+Acrescenta uma palavra, dividida em cada ponto em que o navegador pode quebrar a linha dentro dela (ver JcHtmLvPq).
+/*/
+Static Function JcHtmLvHf(aOut, cPal, aF, nLs, oMet, lInteiro)
+
+	Local nIni := 1
+	Local nAc  := 0
+	Local aPc  := Nil
+
+	If .Not. lInteiro
+		nAc := JcHtmLvPq(cPal, 1)
+	EndIf
+	While nAc > 0 .And. nAc < Len(cPal)
+		aPc := JcHtmLvWd(SubStr(cPal, nIni, nAc - nIni + 1), aF, nLs, oMet)
+		// par de kerning entre o fim deste pedaco e o comeco do seguinte
+		aPc[3] += (oMet:Kern(aF[1], SubStr(cPal, nAc, 1), SubStr(cPal, nAc + 1, 1)) * aF[9]) / 1000
+		AAdd(aOut, aPc)
+		nIni := nAc + 1
+		nAc  := JcHtmLvPq(cPal, nIni)
+	EndDo
+	If nIni == 1
+		AAdd(aOut, JcHtmLvWd(cPal, aF, nLs, oMet))
+	Else
+		AAdd(aOut, JcHtmLvWd(SubStr(cPal, nIni), aF, nLs, oMet))
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvPq
+Proximo ponto de quebra de linha dentro de uma palavra, a partir de nDe: posicao do ultimo caractere do pedaco, ou 0. Regras
+medidas no Chrome: depois de hifen (o que comeca a palavra nao divide, para um numero negativo nao se partir); antes de
+( [ { quando vem depois de pontuacao ou de um fechamento; depois de ? quando segue letra ou numero.
+/*/
+Static Function JcHtmLvPq(cPal, nDe)
+
+	Local nPq  := At("-", cPal, Max(nDe, 2))
+	Local nP   := 0
+	Local nI   := 0
+	Local cAbr := "([{"
+
+	For nI := 1 To 3
+		nP := At(SubStr(cAbr, nI, 1), cPal, nDe + 1)
+		While nP > 0
+			If SubStr(cPal, nP - 1, 1) $ ";,.:)]}?!|%"
+				If nPq == 0 .Or. nP - 1 < nPq
+					nPq := nP - 1
+				EndIf
+				Exit
+			EndIf
+			nP := At(SubStr(cAbr, nI, 1), cPal, nP + 1)
+		EndDo
+	Next nI
+	nP := At("?", cPal, nDe)
+	While nP > 0 .And. nP < Len(cPal)
+		If IsAlpha(SubStr(cPal, nP + 1, 1)) .Or. IsDigit(SubStr(cPal, nP + 1, 1))
+			If nPq == 0 .Or. nP < nPq
+				nPq := nP
+			EndIf
+			Exit
+		EndIf
+		nP := At("?", cPal, nP + 1)
+	EndDo
+
+Return nPq
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} CaixaIn
+Caixa de um elemento inline: Nil se ele nao muda nada na linha; senao {estilo, bordas, ascendente, descendente,
+margem esquerda, margem direita, deslocamento x, deslocamento y, relativo}.
+/*/
+Method CaixaIn( oCs ) Class Layout
+
+	// medindo conteudo (largura "infinita") a porcentagem nao tem base
+	Local nBase := ::nAv
+	Local aE   := Nil
+	Local aM   := Nil
+	Local aF   := Nil
+	Local aOf  := {0, 0}
+	Local nBg  := oCs["background-color"]
+	Local lRel := (oCs["position"] == "relative" .Or. oCs["position"] == "sticky")
+	Local lTem := (ValType(nBg) == "N" .And. nBg >= 0)
+
+	If nBase >= 100000
+		nBase := 0
+	EndIf
+	aE := ::Edges(oCs, nBase)
+	aM := ::Marg(oCs, nBase)
+	If lRel
+		aOf := JcHtmLvOf(::oU, oCs, nBase)
+	EndIf
+	If .Not. lTem
+		lTem := (aM[2] <> 0 .Or. aM[4] <> 0 .Or. aE[ED_PL] <> 0 .Or. aE[ED_PR] <> 0 .Or. aOf[1] <> 0 .Or. aOf[2] <> 0)
+	EndIf
+	If .Not. lTem
+		lTem := (aE[ED_BT] > 0 .Or. aE[ED_BR] > 0 .Or. aE[ED_BB] > 0 .Or. aE[ED_BL] > 0)
+	EndIf
+	If .Not. lTem
+		Return Nil
+	EndIf
+	aF := ::Fnt(oCs)
+
+Return {oCs, aE, aF[5], aF[6], aM[4], aM[2], aOf[1], aOf[2], lRel}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} FechaIn
+Fecha o trecho de uma caixa inline numa linha. aAb = {caixa, x inicial, 1a operacao, primeiro trecho, tem inline-block}.
+Desenha o fundo atras do que o trecho ja desenhou, as bordas, e aplica o deslocamento relativo.
+/*/
+Method FechaIn( aAb, nX1, nBas, lUlt ) Class Layout
+
+	Local aCx  := aAb[1]
+	Local oCs  := aCx[1]
+	Local aE   := AClone(aCx[2])
+	Local nX0  := aAb[2]
+	Local nDe  := aAb[3]
+	Local nY   := nBas - aCx[3] - aE[ED_PT] - aE[ED_BT]
+	Local nH   := aCx[3] + aCx[4] + aE[ED_PT] + aE[ED_PB] + aE[ED_BT] + aE[ED_BB]
+	Local nW   := nX1 - nX0
+	Local nBg  := oCs["background-color"]
+	Local aRad := Nil
+	Local cTp  := "R"
+	Local nK   := 0
+
+	// fundo de span deslocado (relative) cobre as bordas em volta, como no navegador: pinta junto com o texto (tipo F)
+	If aCx[9] .And. (aCx[7] <> 0 .Or. aCx[8] <> 0) .And. aE[ED_BT] + aE[ED_BR] + aE[ED_BB] + aE[ED_BL] <= 0
+		cTp := "F"
+	EndIf
+	If nW > 0 .And. .Not. (oCs["visibility"] == "hidden")
+		aRad := ::Rad(oCs, nW, nH)
+		// com inline-block dentro o fundo o cobriria (ele foi desenhado antes): fica sem fundo
+		If ValType(nBg) == "N" .And. nBg >= 0 .And. .Not. aAb[5]
+			ASize(::aOps, Len(::aOps) + 1)
+			AIns(::aOps, nDe)
+			::aOps[nDe] := {cTp, nX0, nY, nW, nH, nBg, aRad, Nil}
+			If cTp == "F"
+				// as imagens do trecho passam a ser pintadas junto (tipo J), senao o fundo as cobriria
+				For nK := nDe + 1 To Len(::aOps)
+					If ::aOps[nK][OP_TYP] == "I"
+						::aOps[nK][OP_TYP] := "J"
+					EndIf
+				Next nK
+			EndIf
+		EndIf
+		// linha quebrada: a borda esquerda so no primeiro trecho e a direita so no ultimo
+		If .Not. aAb[4]
+			aE[ED_BL] := 0
+		EndIf
+		If .Not. lUlt
+			aE[ED_BR] := 0
+		EndIf
+		If aE[ED_BT] > 0 .Or. aE[ED_BR] > 0 .Or. aE[ED_BB] > 0 .Or. aE[ED_BL] > 0
+			::Borders(oCs, nX0, nY, nW, nH, aE, .F., aRad)
+		EndIf
+	EndIf
+	If (aCx[7] <> 0 .Or. aCx[8] <> 0) .And. Len(::aOps) >= nDe
+		::ShiftOps(nDe, Len(::aOps), aCx[7], aCx[8])
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvMc
+Atomo marcador de caixa inline: tipo 5 abre, tipo 6 fecha.
+/*/
+Static Function JcHtmLvMc(nTipo, nW, aCx)
+
+Return {nTipo, "", nW, 0, 0, 0, 0, 0, 0, 0, 0, aCx, 0}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvUl
+Ultimo atomo da linha que nao e marcador de caixa inline.
+/*/
+Static Function JcHtmLvUl(aCur)
+
+	Local nI := Len(aCur)
+
+	While nI > 1 .And. aCur[nI][AT_KIND] >= 5
+		nI--
+	EndDo
+
+Return aCur[nI]
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvOf
+Deslocamento {x, y} de position: relative/sticky: left/top, ou -right/-bottom.
+/*/
+Static Function JcHtmLvOf(oU, oCs, nAvW)
+
+	Local nDx := 0
+	Local nDy := 0
+
+	If JcHtmLvPc(oCs["left"])
+		nDx := oU:Res(oCs["left"], nAvW)
+	ElseIf JcHtmLvPc(oCs["right"])
+		nDx := -oU:Res(oCs["right"], nAvW)
+	EndIf
+	If JcHtmLvPc(oCs["top"])
+		nDy := oU:Res(oCs["top"], 0)
+	ElseIf JcHtmLvPc(oCs["bottom"])
+		nDy := -oU:Res(oCs["bottom"], 0)
+	EndIf
+
+Return {nDx, nDy}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Lines
+Quebra os atomos em linhas (guloso). Devolve array de {atomos, largura, ascendente, descendente}.
+/*/
+Method Lines( aAt, nW, oCs ) Class Layout
+
+	Local aLn    := {}
+	Local aCur   := {}
+	Local nCurW  := 0
+	Local lCont  := .F.
+	Local aF     := ::Fnt(oCs)
+	Local nHl    := (aF[4] - (aF[5] + aF[6])) / 2
+	Local aStrut := {nHl + aF[5], aF[4] - (nHl + aF[5])}
+	Local cWs    := oCs["white-space"]
+	Local lNoWr  := (cWs == "nowrap" .Or. cWs == "pre")
+	Local lBrk   := (oCs["overflow-wrap"] == "break-word" .Or. oCs["overflow-wrap"] == "anywhere" .Or. oCs["word-break"] == "break-all" .Or. oCs["word-break"] == "break-word")
+	Local nI     := 0
+	Local nJ     := 0
+	Local aA     := {}
+	Local aPcs   := {}
+	Local aVai   := {}
+	Local nK     := 0
+	Local nFim   := 0
+	Local nSob   := 0
+
+	For nI := 1 To Len(aAt)
+		aA := aAt[nI]
+		If aA[AT_KIND] >= 5
+			// marcador de caixa inline: entra na linha sem criar ponto de quebra
+			AAdd(aCur, aA)
+			nCurW += aA[AT_W]
+		ElseIf aA[AT_KIND] == 3
+			AAdd(aLn, JcHtmLvMk(aCur, aStrut))
+			// linha encerrada por quebra forcada (5o item): o justify nao a estica
+			AAdd(aLn[Len(aLn)], .T.)
+			aCur  := {}
+			nCurW := 0
+			lCont := .F.
+		ElseIf aA[AT_KIND] == 2 .And. ValType(aA[AT_EXT]) == "C"
+			// espaco preservado (pre, pre-wrap): vale tambem no comeco da linha, e o recuo dos relatorios
+			AAdd(aCur, aA)
+			nCurW += aA[AT_W]
+			lCont := .T.
+		ElseIf aA[AT_KIND] == 2
+			// espacos de elementos vizinhos ("a </b> b") viram um so, como no navegador
+			If lCont
+				If .Not. JcHtmLvDu(JcHtmLvUl(aCur), aA)
+					AAdd(aCur, aA)
+					nCurW += aA[AT_W]
+				EndIf
+			EndIf
+		Else
+			aPcs := {aA}
+			If aA[AT_KIND] == 1 .And. lBrk .And. aA[AT_W] > nW .And. nW > 0
+				aPcs := JcHtmLvSl(aA, nW, ::oMet)
+			EndIf
+			nFim := 0
+			nK   := nI + 1
+			While nK <= Len(aAt)
+				If .Not. (aAt[nK][AT_KIND] == 6)
+					Exit
+				EndIf
+				nFim += aAt[nK][AT_W]
+				nK++
+			EndDo
+			For nJ := 1 To Len(aPcs)
+				aA := aPcs[nJ]
+				nSob := 0
+				If nJ == Len(aPcs)
+					nSob := nFim
+				EndIf
+				If .Not. lNoWr .And. lCont .And. (nCurW + aA[AT_W] + nSob) > (nW + 0.01)
+					// caixas que abrem no fim da linha descem junto com a palavra
+					aVai  := {}
+					nCurW := 0
+					While Len(aCur) > 0 .And. aCur[Len(aCur)][AT_KIND] == 5
+						ASize(aVai, Len(aVai) + 1)
+						AIns(aVai, 1)
+						aVai[1] := aCur[Len(aCur)]
+						nCurW += aVai[1][AT_W]
+						ASize(aCur, Len(aCur) - 1)
+					EndDo
+					AAdd(aLn, JcHtmLvMk(aCur, aStrut))
+					aCur  := aVai
+					lCont := .F.
+				EndIf
+				AAdd(aCur, aA)
+				nCurW += aA[AT_W]
+				lCont := .T.
+			Next nJ
+		EndIf
+	Next nI
+	If lCont
+		AAdd(aLn, JcHtmLvMk(aCur, aStrut))
+	EndIf
+
+Return aLn
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} LRun
+Corrida de conteudo inline: atomos, linhas e operacoes de texto. Devolve a altura ocupada.
+/*/
+Method LRun( aNodes, nX, nY, nW, oCs ) Class Layout
+
+	Local aAt  := {}
+	Local aLn  := {}
+	Local aL   := {}
+	Local nI   := 0
+	Local nJ   := 0
+	Local nCy  := nY
+	Local nOff := 0
+	Local nXc  := 0
+	Local nBas := 0
+	Local cAl  := oCs["text-align"]
+	Local nInd := oCs["text-indent"]
+	Local aA   := {}
+	Local cRun := ""
+	Local nRx  := 0
+	Local nRw  := 0
+	Local lNova := .F.
+	Local aRf  := {}
+	Local aExt := {}
+	Local nAv0 := ::nAv
+	Local nLf  := 0
+	Local nRf  := 0
+	Local nWs  := 0
+	Local nSp  := 0
+	Local aAb  := {}
+	Local nK   := 0
+	Local nSx  := 0
+	Local nSy  := 0
+
+	nLf := 0
+	nRf := 0
+	For nI := 1 To Len(::aFl)
+		If ::aFl[nI][2] <= (nY + 0.5) .And. (::aFl[nI][2] + ::aFl[nI][4]) > (nY + 0.5)
+			If ::aFl[nI][5] == "left"
+				nLf += ::aFl[nI][3]
+			Else
+				nRf += ::aFl[nI][3]
+			EndIf
+		EndIf
+	Next nI
+	nX := nX + nLf
+	nW := Max(nW - nLf - nRf, 1)
+	::nAv := nW
+	For nI := 1 To Len(aNodes)
+		::Atoms(aNodes[nI], @aAt)
+	Next nI
+	::nAv := nAv0
+	If Len(aAt) == 0
+		Return 0
+	EndIf
+	aLn := ::Lines(aAt, nW - Max(nInd, 0), oCs)
+	If Len(aLn) == 0
+		Return 0
+	EndIf
+
+	For nI := 1 To Len(aLn)
+		aL  := aLn[nI]
+		nBas := nCy + aL[3]
+		::nLBas := nBas
+		nOff := 0
+		If cAl == "center"
+			nOff := (nW - aL[2]) / 2
+		ElseIf cAl == "right"
+			nOff := nW - aL[2]
+		EndIf
+		// linha mais larga que a caixa (ex.: imagem de codigo de barras): o Chrome alinha a esquerda em vez de centrar
+		If nOff < 0
+			nOff := 0
+		EndIf
+		If nI == 1
+			nOff += nInd
+		EndIf
+		nWs := 0
+		If cAl == "justify" .And. nI < Len(aLn) .And. Len(aL) < 5 .And. .Not. (oCs["white-space"] == "pre")
+			nSp := 0
+			For nJ := 1 To Len(aL[1])
+				If aL[1][nJ][AT_KIND] == 2
+					nSp++
+				EndIf
+			Next nJ
+			If nSp > 0 .And. (nW - nOff - aL[2]) > 0.01
+				nWs := (nW - nOff - aL[2]) / nSp
+			EndIf
+		EndIf
+		nXc  := nX + nOff
+		cRun := ""
+		nRw  := 0
+		nRx  := nXc
+		aRf  := {}
+		// caixas inline que vieram abertas da linha anterior recomecam aqui
+		For nK := 1 To Len(aAb)
+			aAb[nK][2] := nXc
+			aAb[nK][3] := Len(::aOps) + 1
+			aAb[nK][4] := .F.
+			aAb[nK][5] := .F.
+		Next nK
+		For nJ := 1 To Len(aL[1])
+			aA := aL[1][nJ]
+			If aA[AT_KIND] >= 5
+				If Len(cRun) > 0
+					JcHtmLvFl(::aOps, nRx, nBas, nRw, aRf, cRun, cAl, nWs)
+					cRun := ""
+					nRw  := 0
+				EndIf
+				If aA[AT_KIND] == 5
+					AAdd(aAb, {aA[AT_EXT], nXc + aA[AT_EXT][5], Len(::aOps) + 1, .T., .F.})
+					nXc += aA[AT_W]
+				Else
+					nXc += aA[AT_W]
+					If Len(aAb) > 0
+						::FechaIn(aAb[Len(aAb)], nXc - aA[AT_EXT][6], nBas, .T.)
+						ASize(aAb, Len(aAb) - 1)
+					EndIf
+				EndIf
+				nRx := nXc
+			ElseIf aA[AT_KIND] == 4
+				If Len(cRun) > 0
+					JcHtmLvFl(::aOps, nRx, nBas, nRw, aRf, cRun, cAl, nWs)
+					cRun := ""
+					nRw  := 0
+				EndIf
+				aExt := aA[AT_EXT]
+				If ValType(aExt) == "A"
+					If aExt[1] == "I" .Or. aExt[1] == "Z"
+						AAdd(::aOps, {aExt[1], nXc + aExt[4], nBas - aExt[6] - aExt[3], aExt[5], aExt[3], aExt[2]})
+						If Len(aExt) >= 7 .And. ValType(aExt[7]) == "N" .And. aExt[7] < 1
+							::Alpha(Len(::aOps), Len(::aOps), Max(aExt[7], 0))
+						EndIf
+					ElseIf aExt[1] == "B"
+						// inline-block ja desenhado: leva junto o deslocamento relativo das caixas em volta
+						nSx := 0
+						nSy := 0
+						For nK := 1 To Len(aAb)
+							nSx += aAb[nK][1][7]
+							nSy += aAb[nK][1][8]
+							aAb[nK][5] := .T.
+						Next nK
+						If aExt[3] >= aExt[2]
+							::ShiftOps(aExt[2], aExt[3], nXc + aExt[5] + nSx, nBas - aExt[4] + nSy)
+						EndIf
+					EndIf
+				EndIf
+				nXc += aA[AT_W]
+				nRx := nXc
+			Else
+				// corrida nova quando muda fonte, tamanho, cor ou sublinhado (comparar os campos e bem mais rapido que montar chave)
+				lNova := (Len(aRf) == 0)
+				If .Not. lNova
+					lNova := .Not. (aA[AT_FACE] == aRf[AT_FACE] .And. aA[AT_H] == aRf[AT_H] .And. aA[AT_CLR] == aRf[AT_CLR] .And. aA[AT_DEC] == aRf[AT_DEC])
+				EndIf
+				If lNova
+					If Len(cRun) > 0
+						JcHtmLvFl(::aOps, nRx, nBas, nRw, aRf, cRun, cAl, nWs)
+					EndIf
+					cRun := ""
+					nRw  := 0
+					nRx  := nXc
+					aRf  := aA
+				EndIf
+				cRun += aA[AT_TXT]
+				nRw  += aA[AT_W]
+				nXc  += aA[AT_W]
+				If aA[AT_KIND] == 2 .And. nWs > 0
+					nRw += nWs
+					nXc += nWs
+				EndIf
+			EndIf
+		Next nJ
+		If Len(cRun) > 0
+			JcHtmLvFl(::aOps, nRx, nBas, nRw, aRf, cRun, cAl, nWs)
+		EndIf
+		// linha sem quebra (pre/nowrap) que passa da pagina: o Chrome reduz a pagina por ela tambem
+		If ::nCell == 0 .And. ::nClipN == 0 .And. .Not. ::lMeas .And. (oCs["white-space"] == "pre" .Or. oCs["white-space"] == "nowrap")
+			::nExtT := Max(::nExtT, nXc)
+		EndIf
+		// de dentro para fora, para o fundo da caixa de fora ficar por baixo
+		For nK := Len(aAb) To 1 Step -1
+			::FechaIn(aAb[nK], nXc, nBas, .F.)
+		Next nK
+		nCy += aL[3] + aL[4]
+		// ponto de quebra de pagina depois da linha; como no Chrome (orphans e widows = 2), nunca uma linha sozinha de um lado
+		If ::nCell == 0 .And. (nI == Len(aLn) .Or. (nI >= 2 .And. Len(aLn) - nI >= 2))
+			AAdd(::aBrk, nCy)
+		EndIf
+	Next nI
+
+Return nCy - nY
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvTb
+Troca cada tabulacao pelos espacos que faltam ate a proxima parada (tab-size 8), contando a coluna dentro da linha.
+/*/
+Static Function JcHtmLvTb(cT)
+
+	Local cOut := ""
+	Local nI   := 0
+	Local nCol := 0
+	Local nQt  := 0
+	Local cC   := ""
+
+	For nI := 1 To Len(cT)
+		cC := SubStr(cT, nI, 1)
+		If cC == Chr(9)
+			nQt  := 8 - (nCol % 8)
+			cOut += Space(nQt)
+			nCol += nQt
+		Else
+			cOut += cC
+			If cC == Chr(10)
+				nCol := 0
+			Else
+				nCol++
+			EndIf
+		EndIf
+	Next nI
+
+Return cOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvFl
+Descarrega uma corrida de texto como operacao T (e traco de riscado se houver).
+/*/
+Static Function JcHtmLvFl(aOps, nX, nBas, nW, aRf, cTxt, cAl, nWs)
+
+	Local nGap := 0
+	Local nXd  := nX
+
+	If aRf[AT_PT] > 0
+		nGap := nW - ((nW * aRf[AT_DR]) / aRf[AT_PT])
+	EndIf
+	If cAl == "center"
+		nXd += nGap / 2
+	ElseIf cAl == "right"
+		nXd += nGap
+	EndIf
+	If nWs > 0
+		AAdd(aOps, {"T", nXd, nBas, nW, aRf[AT_FACE], aRf[AT_H], aRf[AT_CLR], aRf[AT_DEC], cTxt, nWs})
+	Else
+		AAdd(aOps, {"T", nXd, nBas, nW, aRf[AT_FACE], aRf[AT_H], aRf[AT_CLR], aRf[AT_DEC], cTxt})
+	EndIf
+	If aRf[AT_DEC] >= 2
+		AAdd(aOps, {"L", nX, nBas - (aRf[AT_PT] * 0.3), nX + nW, nBas - (aRf[AT_PT] * 0.3), Max(aRf[AT_PT] * 0.07, 0.5), aRf[AT_CLR], "solid"})
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} MMk
+Larguras minima e maxima de conteudo dos filhos de um bloco: {min, max}.
+/*/
+Method MMk( aKids, oCs ) Class Layout
+
+	Local nMn   := 0
+	Local nMx   := 0
+	Local aRun  := {}
+	Local nI    := 0
+	Local aNo   := {}
+	Local cD    := ""
+	Local aR    := {}
+	Local lOld  := ::lMeas
+
+	::lMeas := .T.
+	For nI := 1 To Len(aKids)
+		aNo := aKids[nI]
+		If aNo[ND_TAG] == ""
+			AAdd(aRun, aNo)
+			Loop
+		EndIf
+		cD := aNo[ND_CS]["display"]
+		If cD == "none" .Or. aNo[ND_CS]["position"] == "absolute" .Or. aNo[ND_CS]["position"] == "fixed"
+			Loop
+		EndIf
+		If JcHtmLvIn(cD)
+			AAdd(aRun, aNo)
+			Loop
+		EndIf
+		If Len(aRun) > 0
+			aR   := JcHtmLvMr(Self, aRun, oCs)
+			nMn  := Max(nMn, aR[1])
+			nMx  := Max(nMx, aR[2])
+			aRun := {}
+		EndIf
+		aR  := ::MMb(aNo)
+		nMn := Max(nMn, aR[1])
+		nMx := Max(nMx, aR[2])
+	Next nI
+	If Len(aRun) > 0
+		aR  := JcHtmLvMr(Self, aRun, oCs)
+		nMn := Max(nMn, aR[1])
+		nMx := Max(nMx, aR[2])
+	EndIf
+	::lMeas := lOld
+
+Return {nMn, nMx}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvMr
+Minimo e maximo de uma corrida inline: {maior palavra, maior linha sem quebrar}.
+/*/
+Static Function JcHtmLvMr(oLy, aNodes, oCs)
+
+	Local aAt  := {}
+	Local nI   := 0
+	Local nMn  := 0
+	Local nMx  := 0
+	Local nAc  := 0
+	Local aA   := {}
+	Local cWs  := oCs["white-space"]
+	Local lNo  := (cWs == "nowrap" .Or. cWs == "pre")
+	Local nAv0 := oLy:nAv
+	Local nPd  := 0
+	Local lTem := .F.
+	Local nAbr := 0
+	Local nUlt := 0
+
+	oLy:nAv := 100000
+	For nI := 1 To Len(aNodes)
+		oLy:Atoms(aNodes[nI], @aAt)
+	Next nI
+	oLy:nAv := nAv0
+	// espaco normal conta uma vez e so entre conteudos (nas pontas da linha o navegador o descarta)
+	For nI := 1 To Len(aAt)
+		aA := aAt[nI]
+		If aA[AT_KIND] == 3
+			nMx := Max(nMx, nAc)
+			nAc := 0
+			nPd := 0
+			lTem := .F.
+		ElseIf aA[AT_KIND] >= 5
+			// espaco lateral de caixa inline: soma na linha e na palavra vizinha
+			nAc += aA[AT_W]
+			If aA[AT_KIND] == 5
+				nAbr += aA[AT_W]
+			Else
+				nMn := Max(nMn, nUlt + aA[AT_W])
+			EndIf
+		ElseIf aA[AT_KIND] == 2 .And. .Not. (ValType(aA[AT_EXT]) == "C")
+			nAbr := 0
+			nUlt := 0
+			If lTem
+				nPd := aA[AT_W]
+			EndIf
+		Else
+			nAc += nPd + aA[AT_W]
+			nPd := 0
+			lTem := .T.
+			If .Not. (aA[AT_KIND] == 2)
+				nUlt := nAbr + aA[AT_W] - JcHtmImZr(aA)
+				nAbr := 0
+				nMn  := Max(nMn, nUlt)
+			EndIf
+		EndIf
+	Next nI
+	nMx := Max(nMx, nAc)
+	If lNo
+		nMn := nMx
+	EndIf
+
+Return {nMn, nMx}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} MMb
+Minimo e maximo de uma caixa de bloco (inclui margens, bordas e preenchimentos). Guarda em cache no no.
+/*/
+Method MMb( aNo ) Class Layout
+
+	Local oCs  := Nil
+	Local aE   := Nil
+	Local aM   := Nil
+	Local aR   := {}
+	Local nPad := 0
+	Local xW   := Nil
+	Local nW   := 0
+	Local aAt  := {}
+	Local lAnt := .F.
+
+	If ValType(aNo[ND_BOX]) == "A"
+		Return aNo[ND_BOX]
+	EndIf
+	oCs  := aNo[ND_CS]
+	aE   := ::Edges(oCs, 0)
+	aM   := ::Marg(oCs, 0)
+	nPad := aE[ED_PL] + aE[ED_PR] + aE[ED_BL] + aE[ED_BR] + aM[2] + aM[4]
+	xW   := oCs["width"]
+	If ValType(aNo[ND_BOX]) == "A"
+		Return aNo[ND_BOX]
+	EndIf
+	If oCs["display"] == "table"
+		aR := ::MMt(aNo)
+	ElseIf oCs["display"] == "flex" .Or. oCs["display"] == "inline-flex"
+		aR := ::oFl:MMFlex(aNo)
+	ElseIf oCs["display"] == "grid" .Or. oCs["display"] == "inline-grid"
+		aR := ::oFl:MMGrid(aNo)
+	ElseIf aNo[ND_TAG] == "img"
+		lAnt    := ::lMeas
+		::lMeas := .T.
+		aAt     := ::AtomImg(aNo)
+		::lMeas := lAnt
+		aR := {aAt[12][5], aAt[12][5]}
+		If aAt[12][9] == "ZMIN"
+			aR[1] := 0
+		EndIf
+	Else
+		aR := ::MMk(aNo[ND_KID], oCs)
+	EndIf
+	aR := {aR[1] + nPad, aR[2] + nPad}
+	If ValType(xW) == "N"
+		nW := xW
+		If .Not. (oCs["box-sizing"] == "border-box")
+			nW += aE[ED_PL] + aE[ED_PR] + aE[ED_BL] + aE[ED_BR]
+		EndIf
+		nW += aM[2] + aM[4]
+		aR := {nW, nW}
+	EndIf
+	aNo[ND_BOX] := aR
+
+Return aR
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} TblGrid
+Monta a grade da tabela: {linhas, nColunas, cabecalhoQtd}. Linha = {noLinha, celulas}; celula ver jc.h2p.ch (CL_*).
+/*/
+Method TblGrid( aNo ) Class Layout
+
+	Local aKid  := aNo[ND_KID]
+	Local aHead := {}
+	Local aBody := {}
+	Local aFoot := {}
+	Local aTr   := {}
+	Local nI    := 0
+	Local nJ    := 0
+	Local cD    := ""
+	Local aSec  := {}
+	Local aRows := {}
+	Local aOcc  := {}
+	Local nR    := 0
+	Local nC    := 0
+	Local nCols := 0
+	Local aCells := {}
+	Local aCl   := {}
+	Local nRs   := 1
+	Local nCs   := 1
+	Local nK    := 0
+	Local nL    := 0
+	Local cV    := ""
+	Local aTk   := {}
+	Local aPrH  := {}
+	Local aPrB  := {}
+	Local aPrF  := {}
+	Local aPrS  := {}
+	Local nPrS  := 0
+	Local aUnB  := {}
+	Local lUn   := .F.
+
+	For nI := 1 To Len(aKid)
+		If .Not. (aKid[nI][ND_TAG] == "")
+			cD := aKid[nI][ND_CS]["display"]
+			nPrS := 1
+			lUn  := .F.
+			If cD == "table-header-group"
+				aSec := aHead
+				aPrS := aPrH
+			ElseIf cD == "table-footer-group"
+				aSec := aFoot
+				aPrS := aPrF
+			ElseIf cD == "table-row-group"
+				aSec := aBody
+				aPrS := aPrB
+				nPrS := JcHtmTbSc(aKid[nI][ND_CS])
+				lUn  := (aKid[nI][ND_TAG] == "thead" .Or. aKid[nI][ND_TAG] == "tfoot")
+			ElseIf cD == "table-row"
+				AAdd(aBody, aKid[nI])
+				AAdd(aPrB, 2)
+				AAdd(aUnB, .F.)
+				Loop
+			Else
+				Loop
+			EndIf
+			aTk := aKid[nI][ND_KID]
+			For nJ := 1 To Len(aTk)
+				If .Not. (aTk[nJ][ND_TAG] == "") .And. aTk[nJ][ND_CS]["display"] == "table-row"
+					AAdd(aSec, aTk[nJ])
+					AAdd(aPrS, nPrS)
+					If cD == "table-row-group"
+						AAdd(aUnB, lUn)
+					EndIf
+				EndIf
+			Next nJ
+		EndIf
+	Next nI
+	For nI := 1 To Len(aHead)
+		AAdd(aTr, aHead[nI])
+	Next nI
+	For nI := 1 To Len(aBody)
+		AAdd(aTr, aBody[nI])
+	Next nI
+	For nI := 1 To Len(aFoot)
+		AAdd(aTr, aFoot[nI])
+	Next nI
+	aPrS := {}
+	AEval(aPrH, {|x| AAdd(aPrS, x)})
+	AEval(aPrB, {|x| AAdd(aPrS, x)})
+	AEval(aPrF, {|x| AAdd(aPrS, x)})
+
+	For nR := 1 To Len(aTr)
+		While Len(aOcc) < nR
+			AAdd(aOcc, {})
+		EndDo
+		aCells := {}
+		aTk := aTr[nR][ND_KID]
+		nC := 1
+		For nI := 1 To Len(aTk)
+			If aTk[nI][ND_TAG] == "" .Or. .Not. JcHtmLvCe(aTk[nI][ND_CS])
+				Loop
+			EndIf
+			While nC <= Len(aOcc[nR]) .And. aOcc[nR][nC]
+				nC++
+			EndDo
+			cV  := JcHtmLvAt(aTk[nI], "colspan")
+			nCs := 1
+			If ValType(cV) == "C"
+				nCs := Max(Int(Val(cV)), 1)
+			EndIf
+			cV  := JcHtmLvAt(aTk[nI], "rowspan")
+			nRs := 1
+			If ValType(cV) == "C"
+				nRs := Max(Int(Val(cV)), 1)
+			EndIf
+			nRs := Min(nRs, Len(aTr) - nR + 1)
+			For nK := nR To nR + nRs - 1
+				While Len(aOcc) < nK
+					AAdd(aOcc, {})
+				EndDo
+				While Len(aOcc[nK]) < nC + nCs - 1
+					AAdd(aOcc[nK], .F.)
+				EndDo
+				For nL := nC To nC + nCs - 1
+					aOcc[nK][nL] := .T.
+				Next nL
+			Next nK
+			aCl := Array(CL_SIZE)
+			aCl[CL_NO]  := aTk[nI]
+			aCl[CL_ROW] := nR
+			aCl[CL_COL] := nC
+			aCl[CL_RS]  := nRs
+			aCl[CL_CS]  := nCs
+			aCl[CL_MIN] := 0
+			aCl[CL_MAX] := 0
+			aCl[CL_PW]  := Nil
+			aCl[CL_H]   := 0
+			aCl[CL_DE]  := 0
+			aCl[CL_ATE] := -1
+			aCl[CL_X]   := 0
+			aCl[CL_Y]   := 0
+			aCl[CL_W]   := 0
+			aCl[CL_FH]  := 0
+			AAdd(aCells, aCl)
+			nCols := Max(nCols, nC + nCs - 1)
+			nC += nCs
+		Next nI
+		lUn := (nR > Len(aHead) .And. nR <= Len(aHead) + Len(aBody) .And. aUnB[nR - Len(aHead)])
+		AAdd(aRows, {aTr[nR], aCells, aPrS[nR], lUn})
+	Next nR
+
+Return {aRows, nCols}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmTbSc
+Prioridade das linhas de um grupo para receber a sobra de altura da tabela: 3 = grupo com altura em %, 2 = corpo.
+Altura fixa no grupo (ex.: thead { height: 0 }) nao da prioridade.
+/*/
+Static Function JcHtmTbSc(oCs)
+
+	Local xH := oCs["height"]
+
+	If ValType(xH) == "C" .And. JcHtmLvPc(xH)
+		Return 3
+	EndIf
+
+Return 2
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmTbSb
+Altura da tabela maior que o conteudo: reparte a sobra entre as linhas de maior prioridade, na proporcao da altura de cada.
+/*/
+Static Function JcHtmTbSb(aRows, aRh, nSobra)
+
+	Local nPri := 0
+	Local nSom := 0
+	Local nQtd := 0
+	Local nI   := 0
+
+	For nI := 1 To Len(aRows)
+		nPri := Max(nPri, aRows[nI][3])
+	Next nI
+	For nI := 1 To Len(aRows)
+		If aRows[nI][3] == nPri
+			nSom += aRh[nI]
+			nQtd++
+		EndIf
+	Next nI
+	For nI := 1 To Len(aRows)
+		If aRows[nI][3] == nPri
+			If nSom > 0
+				aRh[nI] += (nSobra * aRh[nI]) / nSom
+			Else
+				aRh[nI] += nSobra / nQtd
+			EndIf
+		EndIf
+	Next nI
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmRpTb
+Anota, para a paginacao, as linhas de thead e de tfoot de uma tabela (o Chrome as repete em cada folha que a tabela
+atravessa). Entrada: {topo, fim do cabecalho, topo do rodape, operacoes do cabecalho, operacoes do rodape, altura do
+cabecalho, altura do rodape}.
+/*/
+Static Function JcHtmRpTb(aRep, aOps, nDe, aRows, aTop, aRh)
+
+	Local nQt   := Len(aRows)
+	Local nCab  := 0
+	Local nRod  := 0
+	Local nIni  := 0
+	Local nCabF := 0
+	Local nRodT := 0
+	Local nBase := 0
+	Local aCab  := {}
+	Local aPe   := {}
+	Local aOp   := {}
+	Local nY1   := 0
+	Local nY2   := 0
+	Local nI    := 0
+
+	While nCab < nQt .And. aRows[nCab + 1][3] == 1
+		nCab++
+	EndDo
+	While nRod < nQt - nCab .And. aRows[nQt - nRod][3] == 1
+		nRod++
+	EndDo
+	If nCab + nRod == 0 .Or. nCab + nRod >= nQt
+		Return Nil
+	EndIf
+	nIni  := aTop[1]
+	nBase := aTop[nQt] + aRh[nQt]
+	nCabF := nIni
+	nRodT := nBase
+	If nCab > 0
+		nCabF := aTop[nCab + 1]
+	EndIf
+	If nRod > 0
+		nRodT := aTop[nQt - nRod + 1]
+	EndIf
+	For nI := nDe To Len(aOps)
+		aOp := aOps[nI]
+		If aOp[OP_TYP] == "C" .Or. aOp[OP_TYP] == "E"
+			Loop
+		EndIf
+		nY1 := aOp[OP_Y]
+		nY2 := nY1
+		If aOp[OP_TYP] == "L"
+			nY1 := Min(aOp[OP_Y], aOp[5])
+			nY2 := Max(aOp[OP_Y], aOp[5])
+		ElseIf .Not. (aOp[OP_TYP] == "T")
+			nY2 := nY1 + aOp[5]
+		EndIf
+		If nCab > 0 .And. nY1 >= nIni - 1 .And. nY2 <= nCabF + 0.6
+			AAdd(aCab, aOp)
+		ElseIf nRod > 0 .And. nY1 >= nRodT - 0.6 .And. nY2 <= nBase + 1
+			AAdd(aPe, aOp)
+		EndIf
+	Next nI
+	AAdd(aRep, {nIni, nCabF, nRodT, aCab, aPe, nCabF - nIni, nBase - nRodT})
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmOpY
+Faixa vertical {topo, base} de uma operacao de desenho (texto: a linha de base nos dois).
+/*/
+Static Function JcHtmOpY(aOp)
+
+	If aOp[OP_TYP] == "L"
+		Return {Min(aOp[OP_Y], aOp[5]), Max(aOp[OP_Y], aOp[5])}
+	EndIf
+	If aOp[OP_TYP] == "T"
+		Return {aOp[OP_Y], aOp[OP_Y]}
+	EndIf
+
+Return {aOp[OP_Y], aOp[OP_Y] + aOp[5]}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmUnTb
+Anota os grupos <thead>/<tfoot> que viraram grupo comum de linhas: o Chrome continua sem quebra-los por dentro.
+/*/
+Static Function JcHtmUnTb(aUnit, aOps, nDe, aRows, aTop, aRh)
+
+	Local nR   := 1
+	Local nFim := 0
+	Local nY1  := 0
+	Local nY2  := 0
+	Local aY   := {}
+	Local aLst := {}
+	Local nI   := 0
+
+	While nR <= Len(aRows)
+		If .Not. aRows[nR][4]
+			nR++
+			Loop
+		EndIf
+		nFim := nR
+		While nFim < Len(aRows) .And. aRows[nFim + 1][4]
+			nFim++
+		EndDo
+		nY1  := aTop[nR]
+		nY2  := aTop[nFim] + aRh[nFim]
+		aLst := {}
+		For nI := nDe To Len(aOps)
+			If .Not. (aOps[nI][OP_TYP] == "C" .Or. aOps[nI][OP_TYP] == "E")
+				aY := JcHtmOpY(aOps[nI])
+				If aY[1] >= nY1 - 0.6 .And. aY[2] <= nY2 + 1
+					AAdd(aLst, aOps[nI])
+				EndIf
+			EndIf
+		Next nI
+		AAdd(aUnit, {nY1, nY2, aLst})
+		nR := nFim + 1
+	EndDo
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmTbPt
+A linha da tabela pode ser partida entre duas folhas? (nao pede page-break-inside: avoid)
+/*/
+Static Function JcHtmTbPt(aTr)
+
+	If ValType(aTr) == "A"
+		If ValType(aTr[ND_CS]) == "J"
+			Return .Not. (aTr[ND_CS]["break-inside"] == "avoid")
+		EndIf
+	EndIf
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} TblCols
+Larguras de coluna. aCells: todas as celulas. nAvT: largura disponivel para as colunas (sem espacamentos);
+lSpec: a tabela tem largura definida (distribui a sobra). Devolve array de larguras.
+/*/
+Method TblCols( aNo, aCells, nCols, nAvT, lSpec, lMeas ) Class Layout
+
+	Local oCs   := aNo[ND_CS]
+	Local aMin  := Array(nCols)
+	Local aMax  := Array(nCols)
+	Local aPw   := Array(nCols)
+	Local aPc   := Array(nCols)
+	Local aW    := Array(nCols)
+	Local nI    := 0
+	Local nC    := 0
+	Local aCl   := {}
+	Local aMm   := {}
+	Local aE    := {}
+	Local aCs   := {}
+	Local nH    := 0
+	Local nExtra := 0
+	Local nSum  := 0
+	Local nSumMx := 0
+	Local nSumMn := 0
+	Local nRem  := 0
+	Local nFix  := 0
+	Local nAut  := 0
+	Local xW    := Nil
+	Local nPw   := 0
+	Local lColl := (oCs["border-collapse"] == "collapse")
+	Local lFix  := (oCs["table-layout"] == "fixed")
+	Local nRatio := 0
+	Local nRed  := 0
+	Local nNeed := 0
+	Local nCi   := 0
+	Local nK    := 0
+	Local aKd   := {}
+	Local aK2   := {}
+	Local lCol  := .F.
+
+	For nC := 1 To nCols
+		aMin[nC] := 0
+		aMax[nC] := 0
+		aPw[nC]  := Nil
+		aPc[nC]  := Nil
+	Next nC
+	For nI := 1 To Len(aCells)
+		aCl := aCells[nI]
+		aCs := aCl[CL_NO][ND_CS]
+		aE  := ::Edges(aCs, 0)
+		nH  := aE[ED_PL] + aE[ED_PR]
+		If lColl
+			nH += (aE[ED_BL] + aE[ED_BR]) / 2
+		Else
+			nH += aE[ED_BL] + aE[ED_BR]
+		EndIf
+		aMm := ::MMk(aCl[CL_NO][ND_KID], aCs)
+		aCl[CL_MIN] := aMm[1] + nH
+		aCl[CL_MAX] := aMm[2] + nH
+		xW := aCs["width"]
+		If JcHtmLvPc(xW)
+			If ValType(xW) == "N"
+				nPw := xW
+				If .Not. (aCs["box-sizing"] == "border-box")
+					nPw += nH
+				EndIf
+				aCl[CL_PW] := nPw
+				// o width da celula e a largura preferida; o minimo continua sendo o do conteudo (a coluna pode encolher ate a tabela, como no navegador)
+				aCl[CL_MAX] := Max(aCl[CL_MAX], nPw)
+			Else
+				aCl[CL_PW] := xW
+			EndIf
+		EndIf
+	Next nI
+	For nI := 1 To Len(aCells)
+		aCl := aCells[nI]
+		If aCl[CL_CS] == 1
+			nC := aCl[CL_COL]
+			aMin[nC] := Max(aMin[nC], aCl[CL_MIN])
+			aMax[nC] := Max(aMax[nC], aCl[CL_MAX])
+			If ValType(aCl[CL_PW]) == "N"
+				If .Not. (ValType(aPw[nC]) == "N") .Or. aCl[CL_PW] > aPw[nC]
+					aPw[nC] := aCl[CL_PW]
+				EndIf
+			ElseIf ValType(aCl[CL_PW]) == "C"
+				xW := ::oU:Pp(aCl[CL_PW])
+				If ValType(xW) == "A"
+					If .Not. (ValType(aPc[nC]) == "N") .Or. xW[2] > aPc[nC]
+						aPc[nC] := xW[2]
+					EndIf
+				EndIf
+			EndIf
+		EndIf
+	Next nI
+	// celulas com colspan, como no Chrome: primeiro as de menor colspan, e o que falta e repartido na proporcao da largura
+	// maxima que cada coluna ja tem (em partes iguais so quando nenhuma tem conteudo proprio)
+	For nK := 2 To nCols
+		For nI := 1 To Len(aCells)
+			aCl := aCells[nI]
+			If aCl[CL_CS] == nK
+				nSumMn := 0
+				nSumMx := 0
+				For nC := aCl[CL_COL] To aCl[CL_COL] + nK - 1
+					nSumMn += aMin[nC]
+					nSumMx += aMax[nC]
+				Next nC
+				If aCl[CL_MIN] > nSumMn
+					nExtra := aCl[CL_MIN] - nSumMn
+					For nC := aCl[CL_COL] To aCl[CL_COL] + nK - 1
+						If nSumMx > 0
+							aMin[nC] += (nExtra * aMax[nC]) / nSumMx
+						Else
+							aMin[nC] += nExtra / nK
+						EndIf
+					Next nC
+				EndIf
+				If aCl[CL_MAX] > nSumMx
+					nExtra := aCl[CL_MAX] - nSumMx
+					For nC := aCl[CL_COL] To aCl[CL_COL] + nK - 1
+						If nSumMx > 0
+							aMax[nC] += (nExtra * aMax[nC]) / nSumMx
+						Else
+							aMax[nC] += nExtra / nK
+						EndIf
+					Next nC
+				EndIf
+			EndIf
+		Next nI
+	Next nK
+	// <col>/<colgroup width=...>: largura preferida da coluna (a maior entre o col e as celulas)
+	nCi := 0
+	For nI := 1 To Len(aNo[ND_KID])
+		aKd := aNo[ND_KID][nI]
+		If aKd[ND_TAG] == "col"
+			nCi := JcHtmTbCw(aKd, nCi, nCols, aPw, aPc, ::oU)
+		ElseIf aKd[ND_TAG] == "colgroup"
+			lCol := .F.
+			For nK := 1 To Len(aKd[ND_KID])
+				aK2 := aKd[ND_KID][nK]
+				If aK2[ND_TAG] == "col"
+					lCol := .T.
+					nCi  := JcHtmTbCw(aK2, nCi, nCols, aPw, aPc, ::oU)
+				EndIf
+			Next nK
+			If .Not. lCol
+				nCi := JcHtmTbCw(aKd, nCi, nCols, aPw, aPc, ::oU)
+			EndIf
+		EndIf
+	Next nI
+	For nC := 1 To nCols
+		aMax[nC] := Max(aMax[nC], aMin[nC])
+	Next nC
+
+	nFix := 0
+	nAut := 0
+	nSumMn := 0
+	nSumMx := 0
+	For nC := 1 To nCols
+		If ValType(aPc[nC]) == "N" .And. .Not. lMeas
+			aW[nC] := Max((aPc[nC] * nAvT) / 100, aMin[nC])
+			nFix += aW[nC]
+		ElseIf ValType(aPw[nC]) == "N" .And. .Not. lMeas
+			aW[nC] := Max(aPw[nC], aMin[nC])
+			nFix += aW[nC]
+		Else
+			aW[nC] := 0
+			nAut++
+			nSumMn += aMin[nC]
+			nSumMx += aMax[nC]
+		EndIf
+	Next nC
+
+	nRem := nAvT - nFix
+	If lFix .And. lSpec
+		For nC := 1 To nCols
+			If aW[nC] == 0
+				aW[nC] := Max(nRem / Max(nAut, 1), 0)
+			EndIf
+		Next nC
+	Else
+		For nC := 1 To nCols
+			If aW[nC] == 0
+				If nRem >= nSumMx
+					aW[nC] := aMax[nC]
+				ElseIf nRem <= nSumMn
+					aW[nC] := aMin[nC]
+				Else
+					nRatio := (nRem - nSumMn) / (nSumMx - nSumMn)
+					aW[nC] := aMin[nC] + (nRatio * (aMax[nC] - aMin[nC]))
+				EndIf
+			EndIf
+		Next nC
+	EndIf
+
+	nSum := 0
+	For nC := 1 To nCols
+		nSum += aW[nC]
+	Next nC
+	// larguras de coluna (width das celulas) que somam mais que a largura da tabela: encolhem em direcao ao minimo, como no navegador
+	If lSpec .And. .Not. lMeas .And. nSum > nAvT + 0.01 .And. nAvT > 0
+		nRed := 0
+		For nC := 1 To nCols
+			nRed += Max(aW[nC] - aMin[nC], 0)
+		Next nC
+		nNeed := nSum - nAvT
+		If nRed > 0
+			For nC := 1 To nCols
+				If nNeed >= nRed
+					aW[nC] := Min(aW[nC], aMin[nC])
+				Else
+					aW[nC] -= (nNeed * Max(aW[nC] - aMin[nC], 0)) / nRed
+				EndIf
+			Next nC
+		EndIf
+		nSum := 0
+		For nC := 1 To nCols
+			nSum += aW[nC]
+		Next nC
+	EndIf
+	If lSpec .And. nSum < nAvT .And. nSum > 0
+		nExtra := nAvT - nSum
+		If nAut > 0 .And. nSumMx > 0
+			For nC := 1 To nCols
+				If .Not. (ValType(aPc[nC]) == "N") .And. .Not. (ValType(aPw[nC]) == "N")
+					aW[nC] += (nExtra * aMax[nC]) / nSumMx
+				EndIf
+			Next nC
+		Else
+			For nC := 1 To nCols
+				aW[nC] += (nExtra * aW[nC]) / nSum
+			Next nC
+		EndIf
+	EndIf
+
+Return aW
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmTbCw
+Aplica a largura de um <col> (ou <colgroup> sem filhos) as colunas que ele cobre (atributo span). Devolve o indice da ultima coluna coberta.
+/*/
+Static Function JcHtmTbCw(aK, nCi, nCols, aPw, aPc, oU)
+
+	Local xW := aK[ND_CS]["width"]
+	Local nSp := 1
+	Local nJ  := 0
+	Local nC  := 0
+	Local xP  := Nil
+
+	If aK[ND_ATT]:hasProperty("span")
+		nSp := Max(Int(Val(cValToChar(aK[ND_ATT]["span"]))), 1)
+	EndIf
+	For nJ := 1 To nSp
+		nC := nCi + nJ
+		If nC > nCols
+			Exit
+		EndIf
+		If ValType(xW) == "N"
+			If .Not. (ValType(aPw[nC]) == "N") .Or. xW > aPw[nC]
+				aPw[nC] := xW
+			EndIf
+		ElseIf ValType(xW) == "C" .And. Left(xW, 2) == "p:"
+			xP := oU:Pp(xW)
+			If ValType(xP) == "A"
+				If .Not. (ValType(aPc[nC]) == "N") .Or. xP[2] > aPc[nC]
+					aPc[nC] := xP[2]
+				EndIf
+			EndIf
+		EndIf
+	Next nJ
+
+Return nCi + nSp
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} MMt
+Minimo e maximo de uma tabela: {min, max}.
+/*/
+Method MMt( aNo ) Class Layout
+
+	Local oCs  := aNo[ND_CS]
+	Local aG   := ::TblGrid(aNo)
+	Local aCells := {}
+	Local nI   := 0
+	Local nC   := 0
+	Local aW   := {}
+	Local aW2  := {}
+	Local nSp  := 0
+	Local nMn  := 0
+	Local nMx  := 0
+
+	If aG[2] == 0
+		Return {0, 0}
+	EndIf
+	For nI := 1 To Len(aG[1])
+		For nC := 1 To Len(aG[1][nI][2])
+			AAdd(aCells, aG[1][nI][2][nC])
+		Next nC
+	Next nI
+	If .Not. (oCs["border-collapse"] == "collapse")
+		nSp := oCs["border-spacing"] * (aG[2] + 1)
+	EndIf
+	aW  := ::TblCols(aNo, aCells, aG[2], 0, .F., .T.)
+	aW2 := ::TblCols(aNo, aCells, aG[2], 1000000, .F., .T.)
+	For nC := 1 To aG[2]
+		nMn += aW[nC]
+		nMx += aW2[nC]
+	Next nC
+
+Return {nMn + nSp, nMx + nSp}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} PosRel
+position: relative/sticky: desloca a caixa (e tudo que ela desenhou, de nDe a nAte) por left/top (ou -right/-bottom).
+/*/
+Method PosRel( oCs, nDe, nAte, nAvW ) Class Layout
+
+	Local aOf := JcHtmLvOf(::oU, oCs, nAvW)
+
+	If nAte >= nDe .And. (aOf[1] <> 0 .Or. aOf[2] <> 0)
+		::ShiftOps(nDe, nAte, aOf[1], aOf[2])
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} LTable
+Layout de tabela: colunas, linhas, celulas, bordas e fundo. Devolve a altura da caixa da tabela.
+/*/
+Method LTable( aNo, nXc, nY, nAvW, aM ) Class Layout
+
+	Local aLin   := {}
+	Local aVb    := {}
+	Local aBg   := {}
+	Local nIni0 := 0
+	Local nBgN  := 0
+	Local nBgK  := 0
+	Local oCs    := aNo[ND_CS]
+	Local aE     := ::Edges(oCs, nAvW)
+	Local aG     := ::TblGrid(aNo)
+	Local aRows  := aG[1]
+	Local nCols  := aG[2]
+	Local aCells := {}
+	Local aW     := {}
+	Local aCl    := {}
+	Local aCe    := {}
+	Local aCs    := {}
+	Local aRh    := {}
+	Local nI     := 0
+	Local nJ     := 0
+	Local nC     := 0
+	Local nR     := 0
+	Local lColl  := (oCs["border-collapse"] == "collapse")
+	Local nSpX   := 0
+	Local nSpY   := 0
+	Local xW     := oCs["width"]
+	Local lSpec  := JcHtmLvPc(xW)
+	Local nAvl   := nAvW - aM[2] - aM[4]
+	Local nTw    := 0
+	Local nAvT   := 0
+	Local aMm    := {}
+	Local nCw    := 0
+	Local nHs    := 0
+	Local nCh    := 0
+	Local nTx    := 0
+	Local nTh    := 0
+	Local nTotW  := 0
+	Local nY0    := 0
+	Local nAcc   := 0
+	Local nHave  := 0
+	Local nBg    := oCs["background-color"]
+	Local nOff   := 0
+	Local nInner := 0
+	Local cVa    := ""
+	Local nPadH  := 0
+	Local nPadV  := 0
+	Local aTop   := {}
+	Local xH     := Nil
+	Local nCx    := 0
+	Local nCy    := 0
+	Local aEg    := {}
+	Local nSobra   := 0
+	Local nTot   := 0
+	Local aFl0   := {}
+	Local nFb0   := 0
+	Local nHt    := 0
+	Local nHr    := 0
+	Local nHb    := 0
+	Local nHl    := 0
+	Local nRowsN := 0
+	Local nPl    := 0
+	Local nPr    := 0
+	Local nPt    := 0
+	Local nPb    := 0
+	Local aRd    := Nil
+
+	If nCols == 0
+		Return 0
+	EndIf
+	If lColl
+		aEg := {aE[ED_PT], aE[ED_PR], aE[ED_PB], aE[ED_PL], 0, 0, 0, 0}
+	Else
+		aEg := AClone(aE)
+	EndIf
+	If .Not. lColl
+		nSpX := oCs["border-spacing"]
+		nSpY := oCs["border-spacing-v"]
+		// o preenchimento da tabela so vale com bordas separadas
+		nPl  := aE[ED_PL]
+		nPr  := aE[ED_PR]
+		nPt  := aE[ED_PT]
+		nPb  := aE[ED_PB]
+	EndIf
+	For nI := 1 To Len(aRows)
+		For nJ := 1 To Len(aRows[nI][2])
+			AAdd(aCells, aRows[nI][2][nJ])
+		Next nJ
+	Next nI
+
+	If lColl
+		// modelo collapse: a caixa da tabela inclui metade da borda externa mais larga (celulas de borda ou da propria tabela)
+		nHt := aE[ED_BT]
+		nHr := aE[ED_BR]
+		nHb := aE[ED_BB]
+		nHl := aE[ED_BL]
+		nRowsN := Len(aRows)
+		For nI := 1 To Len(aCells)
+			aCl := aCells[nI]
+			aCe := aCl[CL_NO][ND_CS]
+			If aCl[CL_ROW] == 1
+				nHt := Max(nHt, JcHtmLvBw(aCe, "top"))
+			EndIf
+			If (aCl[CL_ROW] + aCl[CL_RS] - 1) >= nRowsN
+				nHb := Max(nHb, JcHtmLvBw(aCe, "bottom"))
+			EndIf
+			If aCl[CL_COL] == 1
+				nHl := Max(nHl, JcHtmLvBw(aCe, "left"))
+			EndIf
+			If (aCl[CL_COL] + aCl[CL_CS] - 1) >= nCols
+				nHr := Max(nHr, JcHtmLvBw(aCe, "right"))
+			EndIf
+		Next nI
+		aEg[ED_BT] := nHt / 2
+		aEg[ED_BR] := nHr / 2
+		aEg[ED_BB] := nHb / 2
+		aEg[ED_BL] := nHl / 2
+		// borda horizontal compartilhada: cada divisa vale a mais larga entre a de baixo da linha de cima e a de cima da
+		// linha de baixo, e as duas celulas reservam metade dela
+		aLin := Array(nRowsN + 1)
+		For nI := 1 To Len(aLin)
+			aLin[nI] := Array(nCols)
+			AFill(aLin[nI], 0)
+		Next nI
+		AFill(aLin[1], aE[ED_BT])
+		AFill(aLin[nRowsN + 1], aE[ED_BB])
+		For nI := 1 To Len(aCells)
+			aCl := aCells[nI]
+			aCe := aCl[CL_NO][ND_CS]
+			nHt := JcHtmLvBw(aCe, "top")
+			nHb := JcHtmLvBw(aCe, "bottom")
+			nR  := Min(aCl[CL_ROW] + aCl[CL_RS], nRowsN + 1)
+			For nC := aCl[CL_COL] To Min(aCl[CL_COL] + aCl[CL_CS] - 1, nCols)
+				aLin[aCl[CL_ROW]][nC] := Max(aLin[aCl[CL_ROW]][nC], nHt)
+				aLin[nR][nC] := Max(aLin[nR][nC], nHb)
+			Next nC
+		Next nI
+		aVb := Array(Len(aCells))
+		For nI := 1 To Len(aCells)
+			aCl := aCells[nI]
+			nHt := 0
+			nHb := 0
+			nR  := Min(aCl[CL_ROW] + aCl[CL_RS], nRowsN + 1)
+			For nC := aCl[CL_COL] To Min(aCl[CL_COL] + aCl[CL_CS] - 1, nCols)
+				nHt := Max(nHt, aLin[aCl[CL_ROW]][nC])
+				nHb := Max(nHb, aLin[nR][nC])
+			Next nC
+			aVb[nI] := {nHt, nHb}
+		Next nI
+	EndIf
+
+	If lSpec
+		// a largura de uma tabela inclui as bordas (como nos navegadores)
+		nTw := ::oU:Res(xW, nAvW)
+	Else
+		aMm := ::MMt(aNo)
+		nTw := Min(aMm[2] + aEg[ED_BL] + aEg[ED_BR] + nPl + nPr, nAvl)
+		nTw := Max(nTw, Min(aMm[1] + aEg[ED_BL] + aEg[ED_BR] + nPl + nPr, nAvl))
+	EndIf
+	nAvT := nTw - (nSpX * (nCols + 1)) - aEg[ED_BL] - aEg[ED_BR] - nPl - nPr
+	aW   := ::TblCols(aNo, aCells, nCols, nAvT, lSpec, .F.)
+	nTotW := nSpX * (nCols + 1)
+	For nC := 1 To nCols
+		nTotW += aW[nC]
+	Next nC
+	nTotW += aEg[ED_BL] + aEg[ED_BR] + nPl + nPr
+
+	nTx := nXc + aM[4]
+	If aM[5] .And. aM[6]
+		nTx := nXc + (Max(nAvW - nTotW, 0) / 2)
+	ElseIf aM[5]
+		nTx := nXc + nAvW - aM[2] - nTotW
+	EndIf
+
+	// layout do conteudo de cada celula na origem (0, 0), guardando a faixa de operacoes
+	nIni0 := Len(::aOps) + 1
+	aFl0  := ::aFl
+	nFb0  := ::nFlBot
+	::nCell++
+	For nI := 1 To Len(aCells)
+		aCl := aCells[nI]
+		aCe := aCl[CL_NO][ND_CS]
+		aCs := ::Edges(aCe, 0)
+		nCw := 0
+		For nC := aCl[CL_COL] To aCl[CL_COL] + aCl[CL_CS] - 1
+			nCw += aW[nC]
+		Next nC
+		nCw += nSpX * (aCl[CL_CS] - 1)
+		aCl[CL_W] := nCw
+		If lColl
+			nPadH := aCs[ED_PL] + aCs[ED_PR] + ((aCs[ED_BL] + aCs[ED_BR]) / 2)
+			nPadV := aCs[ED_PT] + aCs[ED_PB] + ((aVb[nI][1] + aVb[nI][2]) / 2)
+		Else
+			nPadH := aCs[ED_PL] + aCs[ED_PR] + aCs[ED_BL] + aCs[ED_BR]
+			nPadV := aCs[ED_PT] + aCs[ED_PB] + aCs[ED_BT] + aCs[ED_BB]
+		EndIf
+		aCl[CL_DE] := Len(::aOps) + 1
+		::aFl    := {}
+		::nFlBot := 0
+		nCh := ::LKids(aCl[CL_NO][ND_KID], 0, 0, Max(nCw - nPadH, 0), aCe)
+		nCh := Max(nCh, ::nFlBot)
+		aCl[CL_ATE] := Len(::aOps)
+		aCl[CL_H] := nCh
+		xH := aCe["height"]
+		nHs := nCh + nPadV
+		If ValType(xH) == "N"
+			If aCe["box-sizing"] == "border-box"
+				nHs := Max(nHs, xH)
+			Else
+				nHs := Max(nHs, xH + nPadV)
+			EndIf
+		EndIf
+		aCl[CL_FH] := nHs
+	Next nI
+	::nCell--
+	::aFl    := aFl0
+	::nFlBot := nFb0
+
+	// altura das linhas
+	aRh := Array(Len(aRows))
+	For nR := 1 To Len(aRows)
+		aRh[nR] := 0
+		xH := aRows[nR][1][ND_CS]["height"]
+		If ValType(xH) == "N"
+			aRh[nR] := xH
+		EndIf
+	Next nR
+	For nI := 1 To Len(aCells)
+		aCl := aCells[nI]
+		If aCl[CL_RS] == 1
+			aRh[aCl[CL_ROW]] := Max(aRh[aCl[CL_ROW]], aCl[CL_FH])
+		EndIf
+	Next nI
+	For nI := 1 To Len(aCells)
+		aCl := aCells[nI]
+		If aCl[CL_RS] > 1
+			nHave := nSpY * (aCl[CL_RS] - 1)
+			For nR := aCl[CL_ROW] To aCl[CL_ROW] + aCl[CL_RS] - 1
+				nHave += aRh[nR]
+			Next nR
+			If aCl[CL_FH] > nHave
+				nSobra := aCl[CL_FH] - nHave
+				nTot := 0
+				For nR := aCl[CL_ROW] To aCl[CL_ROW] + aCl[CL_RS] - 1
+					nTot += aRh[nR]
+				Next nR
+				For nR := aCl[CL_ROW] To aCl[CL_ROW] + aCl[CL_RS] - 1
+					If nTot > 0
+						aRh[nR] += (nSobra * aRh[nR]) / nTot
+					Else
+						aRh[nR] += nSobra / aCl[CL_RS]
+					EndIf
+				Next nR
+			EndIf
+		EndIf
+	Next nI
+
+	// altura da propria tabela (em % so fora de celula e dentro de caixa com altura definida)
+	xH := oCs["height"]
+	If JcHtmLvPc(xH) .And. Len(aRows) > 0 .And. .Not. (ValType(xH) == "C" .And. (::nCell > 0 .Or. ::nPcH <= 0))
+		nSobra := ::oU:Res(xH, ::nPcH) - (aEg[ED_BT] + aEg[ED_BB] + nPt + nPb + (nSpY * (Len(aRows) + 1)))
+		For nR := 1 To Len(aRows)
+			nSobra -= aRh[nR]
+		Next nR
+		If nSobra > 0.01
+			JcHtmTbSb(aRows, aRh, nSobra)
+		EndIf
+	EndIf
+
+	// posicoes finais
+	nY0 := nY + aEg[ED_BT] + nPt + nSpY
+	aTop := Array(Len(aRows))
+	nAcc := nY0
+	For nR := 1 To Len(aRows)
+		aTop[nR] := nAcc
+		nAcc += aRh[nR] + nSpY
+	Next nR
+	nTh := (nAcc - nY) + aEg[ED_BB] + nPb
+
+	// fundos da tabela e das celulas vao ANTES do conteudo das celulas (tabelas aninhadas ficam por cima do fundo da externa)
+	If ValType(nBg) == "N" .And. nBg >= 0
+		AAdd(aBg, {"R", nTx, nY, nTotW, nTh, nBg})
+		If ::Prof(oCs)[10]
+			AAdd(aBg[Len(aBg)], ::Rad(oCs, nTotW, nTh))
+		EndIf
+	EndIf
+
+	For nI := 1 To Len(aCells)
+		aCl := aCells[nI]
+		aCe := aCl[CL_NO][ND_CS]
+		aCs := ::Edges(aCe, 0)
+		nCx := nTx + aEg[ED_BL] + nPl + nSpX
+		For nC := 1 To aCl[CL_COL] - 1
+			nCx += aW[nC] + nSpX
+		Next nC
+		nCy := aTop[aCl[CL_ROW]]
+		nHs := 0
+		For nR := aCl[CL_ROW] To aCl[CL_ROW] + aCl[CL_RS] - 1
+			nHs += aRh[nR]
+		Next nR
+		nHs += nSpY * (aCl[CL_RS] - 1)
+		aCl[CL_X] := nCx
+		aCl[CL_Y] := nCy
+		If lColl
+			nPadH := aCs[ED_PL] + ((aCs[ED_BL]) / 2)
+			nPadV := aCs[ED_PT] + (aVb[nI][1] / 2)
+			nInner := nHs - (aCs[ED_PT] + aCs[ED_PB] + ((aVb[nI][1] + aVb[nI][2]) / 2))
+		Else
+			nPadH := aCs[ED_PL] + aCs[ED_BL]
+			nPadV := aCs[ED_PT] + aCs[ED_BT]
+			nInner := nHs - (aCs[ED_PT] + aCs[ED_PB] + aCs[ED_BT] + aCs[ED_BB])
+		EndIf
+		cVa := aCe["vertical-align"]
+		nOff := 0
+		If ValType(cVa) == "C"
+			If cVa == "middle"
+				nOff := Max((nInner - aCl[CL_H]) / 2, 0)
+			ElseIf cVa == "bottom"
+				nOff := Max(nInner - aCl[CL_H], 0)
+			EndIf
+		EndIf
+		If aCl[CL_ATE] >= aCl[CL_DE]
+			::ShiftOps(aCl[CL_DE], aCl[CL_ATE], nCx + nPadH, nCy + nPadV + nOff)
+		EndIf
+		aRd := Nil
+		If ::Prof(aCe)[10]
+			aRd := ::Rad(aCe, aCl[CL_W], nHs)
+		EndIf
+		nBg := aCe["background-color"]
+		If ValType(nBg) == "N" .And. nBg >= 0
+			AAdd(aBg, {"R", nCx, nCy, aCl[CL_W], nHs, nBg})
+			If ValType(aRd) == "A"
+				AAdd(aBg[Len(aBg)], aRd)
+			EndIf
+		EndIf
+		::Borders(aCe, nCx, nCy, aCl[CL_W], nHs, aCs, lColl, aRd)
+	Next nI
+	nBgN := Len(aBg)
+	If nBgN > 0
+		nBgK := Len(::aOps)
+		ASize(::aOps, nBgK + nBgN)
+		For nI := nBgK To nIni0 Step -1
+			::aOps[nI + nBgN] := ::aOps[nI]
+		Next nI
+		For nI := 1 To nBgN
+			::aOps[nIni0 + nI - 1] := aBg[nI]
+		Next nI
+	EndIf
+
+	If lColl
+		::Borders(oCs, nTx + aEg[ED_BL], nY + aEg[ED_BT], nTotW - aEg[ED_BL] - aEg[ED_BR], nTh - aEg[ED_BT] - aEg[ED_BB], aE, .T.)
+	Else
+		aRd := Nil
+		If ::Prof(oCs)[10]
+			aRd := ::Rad(oCs, nTotW, nTh)
+		EndIf
+		::Borders(oCs, nTx, nY, nTotW, nTh, aE, .F., aRd)
+	EndIf
+	If ::nCell == 0 .And. nPr > 0
+		::nExtT := Max(::nExtT, nTx + nTotW)
+	EndIf
+	If ::nCell == 0
+		For nR := 1 To Len(aRows)
+			AAdd(::aBrk, aTop[nR] + aRh[nR] + (nSpY / 2))
+		Next nR
+		If ::nClipN == 0
+			// linha alta (4 linhas de texto ou mais) sem page-break-inside: avoid o Chrome parte entre duas folhas
+			For nR := 1 To Len(aRows)
+				If aRh[nR] > 30
+					If JcHtmTbPt(aRows[nR][1])
+						AAdd(::aRowSp, {aTop[nR], aTop[nR] + aRh[nR]})
+					EndIf
+				EndIf
+			Next nR
+			JcHtmRpTb(::aRepeat, ::aOps, nIni0, aRows, aTop, aRh)
+			JcHtmUnTb(::aUnit, ::aOps, nIni0, aRows, aTop, aRh)
+		EndIf
+	EndIf
+
+Return nTh

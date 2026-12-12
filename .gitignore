@@ -1,0 +1,4 @@
+comparacao/
+__pycache__/
+*.pyc
+.vscode/

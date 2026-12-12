@@ -1,0 +1,2428 @@
+/*
+	Html2PDF (ADVPL/TLPP) - conversor de HTML e CSS para PDF 100% em ADVPL/TLPP, sem navegador.
+	Copyright (c) 2026 Julio | juliocbarros339@gmail.com
+	Licenca: MIT com Commons Clause (veja o arquivo LICENSE): uso livre, proibido vender.
+*/
+#include "tlpp-core.th"
+#include "TOTVS.CH"
+#include "jc.h2p.ch"
+
+namespace jc.h2p
+
+/*
+	FLOW (jc.h2p): flexbox, grid e posicionamento absoluto do conversor HTML -> PDF.
+	Usa o Layout (oL) para medir e desenhar cada item: o item e desenhado na origem (0, 0) na largura final e depois
+	deslocado para o lugar (ShiftOps). Alinhamento "stretch" estica fundo e bordas do item sem refazer o layout.
+*/
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Flow
+Flexbox, grid e position: absolute/fixed para o Layout.
+@author Julio | juliocbarros339@gmail.com
+@since 26/11/2026
+/*/
+Class Flow
+
+	Public Data oL As Object
+
+	Public Method New( oL ) Constructor
+	Public Data oMemo As Object
+	Public Data oSigI As Object
+	Public Data oAnC  As Object
+	Public Data nSigN As Numeric
+	Public Method LItem( aNo, nBw, nFh, nAvW ) As Array
+	Public Method MemoKey( aNo, oCs, aE, nBw, nFh, nAvW ) As Character
+	Public Method Sig( aNo ) As Numeric
+	Public Method Stretch( aRes, nDelta )
+	Public Method Anon( aNo )
+	Public Method Items( aNo, nCw, nCx, nCy ) As Array
+	Public Method FxBasis( aIt, nCw, lRow )
+	Public Method FxResolve( aLn, nAvail, nGap )
+	Public Method Flex( aNo, nCx, nCy, nCw, nHin ) As Numeric
+	Public Method FlexRow( aNo, aIt, nCx, nCy, nCw, nHin ) As Numeric
+	Public Method FlexCol( aNo, aIt, nCx, nCy, nCw, nHin ) As Numeric
+	Public Method MMFlex( aNo ) As Array
+	Public Method QueueAbs( aNo, nSx, nSy, nW, cPs )
+	Public Method FlushAbs( aRec, nH )
+	Public Method LayAbs( aNo, nSx, nSy, aCb )
+	Public Method AbsImg( aNo, nSx, nSy, aCb )
+	Public Method GPlan( aNo, nCw, nHin ) As Array
+	Public Method Grid( aNo, nCx, nCy, nCw, nHin ) As Numeric
+	Public Method MMGrid( aNo ) As Array
+
+EndClass
+
+Method New( oL ) Class Flow
+
+	::oL := oL
+	::oMemo := JsonObject():New()
+	::oSigI := JsonObject():New()
+	::oAnC  := JsonObject():New()
+	::nSigN := 0
+
+Return Self
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmFxPc
+O valor e um comprimento calculado (numero ou "p:...")?
+/*/
+Static Function JcHtmFxPc(x)
+
+	If ValType(x) == "N"
+		Return .T.
+	EndIf
+
+Return (ValType(x) == "C" .And. Left(x, 2) == "p:")
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmFxAu
+O valor e a palavra auto?
+/*/
+Static Function JcHtmFxAu(x)
+Return (ValType(x) == "C" .And. x == "auto")
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmFxJs
+Distribuicao do espaco livre pela justificacao: {deslocamento inicial, espaco entre itens}. lRev troca inicio e fim.
+/*/
+Static Function JcHtmFxJs(cJ, nFree, nN, lRev)
+
+	Local cK := cJ
+
+	If cK == "flex-start" .Or. cK == "start" .Or. cK == "left" .Or. cK == "normal" .Or. cK == "stretch" .Or. cK == "baseline" .Or. cK == "self-start"
+		cK := "s"
+	ElseIf cK == "flex-end" .Or. cK == "end" .Or. cK == "right" .Or. cK == "self-end"
+		cK := "e"
+	ElseIf cK == "center"
+		cK := "c"
+	ElseIf cK == "space-between"
+		cK := "b"
+	ElseIf cK == "space-around"
+		cK := "a"
+	ElseIf cK == "space-evenly"
+		cK := "v"
+	Else
+		cK := "s"
+	EndIf
+	If lRev
+		If cK == "s"
+			cK := "e"
+		ElseIf cK == "e"
+			cK := "s"
+		EndIf
+	EndIf
+	If nFree < 0
+		If cK == "a" .Or. cK == "v"
+			cK := "c"
+		ElseIf cK == "b"
+			cK := "s"
+		EndIf
+	EndIf
+	If cK == "e"
+		Return {nFree, 0}
+	ElseIf cK == "c"
+		Return {nFree / 2, 0}
+	ElseIf cK == "b"
+		If nN > 1
+			Return {0, nFree / (nN - 1)}
+		EndIf
+	ElseIf cK == "a"
+		Return {(nFree / nN) / 2, nFree / nN}
+	ElseIf cK == "v"
+		Return {nFree / (nN + 1), nFree / (nN + 1)}
+	EndIf
+
+Return {0, 0}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} LItem
+Faz o layout de um item na origem, com largura de caixa nBw e altura forcada nFh (-1 = automatica).
+Devolve {altura, primeiraOp, ultimaOp, bordas, indiceFundo, indiceUltimaBorda}.
+/*/
+Method LItem( aNo, nBw, nFh, nAvW ) Class Flow
+
+	Local oL   := ::oL
+	Local oCs  := aNo[ND_CS]
+	Local aE   := oL:Edges(oCs, nAvW)
+	Local nDe  := Len(oL:aOps) + 1
+	Local aFl0 := oL:aFl
+	Local nFb0 := oL:nFlBot
+	Local nH   := 0
+	Local nBg  := 0
+	Local nBd  := 0
+	Local nBe  := 0
+	Local nBn  := 0
+	Local cKey := ""
+	Local aMem := Nil
+	Local nI   := 0
+
+	// item de texto simples (sem fundo, borda, recorte, rotacao nem lista) com o mesmo estilo, texto e larguras: o desenho
+	// e o mesmo, so muda a posicao; reaproveita as operacoes ja calculadas
+	cKey := ::MemoKey(aNo, oCs, aE, nBw, nFh, nAvW)
+	If Len(cKey) > 0
+		If ::oMemo:hasProperty(cKey)
+			aMem := ::oMemo[cKey]
+			For nI := 1 To Len(aMem[2])
+				AAdd(oL:aOps, AClone(aMem[2][nI]))
+			Next nI
+			oL:nLiNo   := 0
+			oL:nForceH := -1
+			oL:nBgOp   := 0
+			oL:nBgEnd  := nDe - 1
+			oL:nBdEnd  := nDe - 1 + aMem[3]
+			oL:nBdN    := aMem[4]
+			Return {aMem[1], nDe, Len(oL:aOps), aE, 0, oL:nBdEnd, oL:nBgEnd, aMem[4]}
+		EndIf
+	EndIf
+	oL:nCell++
+	oL:aFl    := {}
+	oL:nFlBot := 0
+	oL:nForceH := nFh
+	nH  := oL:LBox(aNo, 0, 0, nBw, nAvW, aE)
+	nBg := oL:nBgOp
+	nBe := oL:nBgEnd
+	nBd := oL:nBdEnd
+	nBn := oL:nBdN
+	nH  := Max(nH, oL:nFlBot)
+	oL:aFl    := aFl0
+	oL:nFlBot := nFb0
+	oL:nCell--
+	// operacoes de um grupo de opacidade (indice 12) nao podem ser reaproveitadas: o numero do grupo seria o mesmo
+	If Len(cKey) > 0
+		For nI := nDe To Len(oL:aOps)
+			If Len(oL:aOps[nI]) >= 12
+				If ValType(oL:aOps[nI][12]) == "N"
+					cKey := ""
+					Exit
+				EndIf
+			EndIf
+		Next nI
+	EndIf
+	If Len(cKey) > 0
+		aMem := {nH, {}, nBd - (nDe - 1), nBn}
+		For nI := nDe To Len(oL:aOps)
+			AAdd(aMem[2], AClone(oL:aOps[nI]))
+		Next nI
+		::oMemo[cKey] := aMem
+	EndIf
+
+
+Return {nH, nDe, Len(oL:aOps), aE, nBg, nBd, nBe, nBn}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} MemoKey
+Chave de reaproveitamento do layout de um item de texto simples ("" se o item nao serve): so estilo compartilhado, caixa sem
+fundo, borda, recorte, rotacao ou marcador de lista, com apenas texto dentro. A chave junta o estilo, o texto e as larguras.
+/*/
+Method MemoKey( aNo, oCs, aE, nBw, nFh, nAvW ) Class Flow
+
+	Local oL   := ::oL
+	Local xSid := oCs["__sid"]
+	Local aPr  := Nil
+	Local aK   := aNo[ND_KID]
+	Local cTx  := ""
+	Local nI   := 0
+	Local nSg  := 0
+	Local cPre := ""
+
+	If .Not. (ValType(xSid) == "N") .Or. xSid <= 0
+		// texto solto em conteiner flex/grid (item anonimo): o estilo e derivado do conteiner, que o identifica
+		If .Not. (aNo[ND_TAG] == "#anon")
+			Return ""
+		EndIf
+		xSid := oCs["__asid"]
+		If .Not. (ValType(xSid) == "N") .Or. xSid <= 0
+			Return ""
+		EndIf
+		cPre := "a"
+	EndIf
+	// imagem nao tem texto que a identifique na chave: nunca reaproveita
+	If aNo[ND_TAG] == "img" .Or. aE[ED_BT] > 0 .Or. aE[ED_BR] > 0 .Or. aE[ED_BB] > 0 .Or. aE[ED_BL] > 0
+		Return ""
+	EndIf
+	aPr := oL:Prof(oCs)
+	If aPr[9] .Or. aPr[7] <> 0 .Or. .Not. aPr[8] .Or. aPr[11] .Or. Left(aPr[6], 8) == "vertical"
+		Return ""
+	EndIf
+	For nI := 1 To Len(aK)
+		If .Not. (aK[nI][ND_TAG] == "")
+			// tem elemento filho: a chave usa a assinatura da subarvore (estilos, estrutura e textos)
+			nSg := ::Sig(aNo)
+			If nSg < 0
+				Return ""
+			EndIf
+			Return "S" + cValToChar(nSg) + "|" + Str(nBw, 14, 4) + "|" + Str(nFh, 14, 4) + "|" + Str(nAvW, 14, 4)
+		EndIf
+		cTx += aK[nI][ND_TXT] + Chr(1)
+		If Len(cTx) > 160
+			Return ""
+		EndIf
+	Next nI
+
+Return cPre + cValToChar(xSid) + "|" + cTx + "|" + Str(nBw, 14, 4) + "|" + Str(nFh, 14, 4) + "|" + Str(nAvW, 14, 4)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Sig
+Numero da assinatura de uma subarvore (estilo compartilhado, estrutura e textos), -1 se ela nao pode ser reaproveitada
+(elemento sem estilo compartilhado, imagem, quebra, fora do fluxo, flutuante, lista, tabela, texto muito longo ou fundo em degrade).
+O numero fica guardado no no.
+/*/
+Method Sig( aNo ) Class Flow
+
+	Local oL   := ::oL
+	Local oCs  := Nil
+	Local xSid := Nil
+	Local cK   := ""
+	Local nI   := 0
+	Local nS   := 0
+	Local cTg  := aNo[ND_TAG]
+
+	If Len(aNo) < ND_SIG
+		Return -1
+	EndIf
+	If ValType(aNo[ND_SIG]) == "N"
+		Return aNo[ND_SIG]
+	EndIf
+	If cTg == ""
+		If Len(aNo[ND_TXT]) > 160
+			aNo[ND_SIG] := -1
+			Return -1
+		EndIf
+		cK := "t" + aNo[ND_TXT]
+	Else
+		If "," + cTg + "," $ ",img,svg,br,table,thead,tbody,tfoot,tr,td,th,ol,ul,li,input,button,select,textarea,"
+			aNo[ND_SIG] := -1
+			Return -1
+		EndIf
+		oCs  := aNo[ND_CS]
+		If cTg == "#anon"
+			// item anonimo (texto solto em conteiner flex/grid): o estilo e derivado do conteiner, que o identifica
+			xSid := oCs["__asid"]
+			If .Not. (ValType(xSid) == "N") .Or. xSid <= 0
+				aNo[ND_SIG] := -1
+				Return -1
+			EndIf
+			cK := "a" + cValToChar(xSid) + "("
+		Else
+			xSid := oCs["__sid"]
+			If .Not. (ValType(xSid) == "N") .Or. xSid <= 0
+				aNo[ND_SIG] := -1
+				Return -1
+			EndIf
+			If oL:Prof(oCs)[12]
+				aNo[ND_SIG] := -1
+				Return -1
+			EndIf
+			cK := "e" + cValToChar(xSid) + "("
+		EndIf
+		For nI := 1 To Len(aNo[ND_KID])
+			nS := ::Sig(aNo[ND_KID][nI])
+			If nS < 0
+				aNo[ND_SIG] := -1
+				Return -1
+			EndIf
+			cK += cValToChar(nS) + ","
+		Next nI
+		cK += ")"
+	EndIf
+	If .Not. ::oSigI:hasProperty(cK)
+		::nSigN++
+		::oSigI[cK] := ::nSigN
+	EndIf
+	aNo[ND_SIG] := ::oSigI[cK]
+
+Return aNo[ND_SIG]
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Stretch
+Estica a caixa de um item ja desenhado em nDelta pontos de altura (fundo e bordas), sem refazer o layout.
+/*/
+Method Stretch( aRes, nDelta ) Class Flow
+
+	Local oL  := ::oL
+	Local nOld := aRes[1]
+	Local nK  := aRes[8]
+	Local nI  := 0
+	Local aOp := {}
+
+	If nDelta <= 0.001
+		Return Nil
+	EndIf
+	If aRes[5] > 0
+		For nI := aRes[5] To aRes[7]
+			aOp := oL:aOps[nI]
+			If aOp[1] == "R" .Or. aOp[1] == "G"
+				aOp[5] += nDelta
+			EndIf
+		Next nI
+	EndIf
+	For nI := Max(aRes[6] - nK + 1, aRes[2]) To aRes[6]
+		aOp := oL:aOps[nI]
+		If aOp[1] == "Q"
+			aOp[5] += nDelta
+		ElseIf aOp[1] == "L"
+			If Len(aOp) >= 9 .And. ValType(aOp[9]) == "C"
+				If aOp[9] == "B"
+					aOp[3] += nDelta
+					aOp[5] += nDelta
+				ElseIf aOp[9] == "V"
+					aOp[5] += nDelta
+				EndIf
+			ElseIf Abs(aOp[3] - aOp[5]) < 0.01
+				If aOp[3] > (nOld / 2)
+					aOp[3] += nDelta
+					aOp[5] += nDelta
+				EndIf
+			Else
+				aOp[5] += nDelta
+			EndIf
+		EndIf
+	Next nI
+	aRes[1] += nDelta
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmFxCl
+Estilo de um item anonimo: copia o do conteiner (heranca) e zera as propriedades de caixa.
+/*/
+Static Function JcHtmFxCl(oEst)
+
+	Local oNov  := JsonObject():New()
+	Local aNomes := oEst:getNames()
+	Local aLados := {"top", "right", "bottom", "left"}
+	Local nI  := 0
+
+	For nI := 1 To Len(aNomes)
+		oNov[aNomes[nI]] := oEst[aNomes[nI]]
+	Next nI
+	oNov["__asid"]     := oEst["__sid"]
+	oNov["__sid"]      := 0
+	oNov["display"]    := "block"
+	oNov["width"]      := "auto"
+	oNov["height"]     := "auto"
+	oNov["min-width"]  := 0
+	oNov["min-height"] := 0
+	oNov["max-width"]  := "none"
+	oNov["max-height"] := "none"
+	For nI := 1 To 4
+		oNov["margin-" + aLados[nI]]  := 0
+		oNov["padding-" + aLados[nI]] := 0
+		oNov["border-" + aLados[nI] + "-width"] := 2.25
+		oNov["border-" + aLados[nI] + "-style"] := "none"
+		oNov["border-" + aLados[nI] + "-color"] := -2
+	Next nI
+	oNov["background-color"] := -1
+	oNov["bg-grad"]          := ""
+	oNov["box-shadow"]       := "none"
+	oNov["radius-tl"]        := 0
+	oNov["radius-tr"]        := 0
+	oNov["radius-br"]        := 0
+	oNov["radius-bl"]        := 0
+	oNov["position"]         := "static"
+	oNov["float"]            := "none"
+	oNov["overflow"]         := "visible"
+	oNov["flex-grow"]        := 0
+	oNov["flex-shrink"]      := 1
+	oNov["flex-basis"]       := "auto"
+	oNov["order"]            := 0
+	oNov["align-self"]       := "auto"
+	oNov["justify-self"]     := "auto"
+	oNov["grid-area"]        := "auto"
+	oNov["grid-column-start"] := "auto"
+	oNov["grid-column-end"]   := "auto"
+	oNov["grid-row-start"]    := "auto"
+	oNov["grid-row-end"]      := "auto"
+
+Return oNov
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Anon
+Texto solto dentro de um conteiner flex/grid vira item anonimo (uma vez por no).
+/*/
+Method Anon( aNo ) Class Flow
+
+	Local aKid := aNo[ND_KID]
+	Local nI   := 0
+	Local cT   := ""
+	Local oAn  := Nil
+	Local xSid := Nil
+	Local cSid := ""
+
+	If aNo[ND_ATT]:hasProperty("__anon")
+		Return Nil
+	EndIf
+	aNo[ND_ATT]["__anon"] := "1"
+	// o estilo anonimo so depende do estilo do conteiner e o layout nunca o altera: um por estilo compartilhado
+	xSid := aNo[ND_CS]["__sid"]
+	If ValType(xSid) == "N" .And. xSid > 0
+		cSid := cValToChar(xSid)
+	EndIf
+	For nI := 1 To Len(aKid)
+		If aKid[nI][ND_TAG] == ""
+			cT := StrTran(StrTran(StrTran(aKid[nI][ND_TXT], Chr(9), ""), Chr(10), ""), Chr(13), "")
+			If Len(AllTrim(cT)) > 0
+				If Len(cSid) > 0 .And. ::oAnC:hasProperty(cSid)
+					oAn := ::oAnC[cSid]
+				Else
+					oAn := JcHtmFxCl(aNo[ND_CS])
+					If Len(cSid) > 0
+						::oAnC[cSid] := oAn
+					EndIf
+				EndIf
+				aKid[nI][ND_CS] := oAn
+				aKid[nI] := {"#anon", "", JsonObject():New(), {aKid[nI]}, {}, oAn, Nil, Nil}
+			EndIf
+		EndIf
+	Next nI
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Items
+Itens do conteiner flex, em ordem (propriedade order): {itens}. Ignora display none e fora do fluxo.
+/*/
+Method Items( aNo, nCw, nCx, nCy ) Class Flow
+
+	Local oL   := ::oL
+	Local aKid := aNo[ND_KID]
+	Local aOut := {}
+	Local aIt  := {}
+	Local oCs  := Nil
+	Local nI   := 0
+	Local nJ   := 0
+	Local cPs  := ""
+	Local xAu  := Nil
+
+	::Anon(aNo)
+	For nI := 1 To Len(aKid)
+		If aKid[nI][ND_TAG] == ""
+			Loop
+		EndIf
+		oCs := aKid[nI][ND_CS]
+		cPs := oCs["position"]
+		If oCs["display"] == "none"
+			Loop
+		EndIf
+		If cPs == "absolute" .Or. cPs == "fixed"
+			oL:oFl:QueueAbs(aKid[nI], nCx, nCy, nCw, cPs)
+			Loop
+		EndIf
+		aIt := Array(FX_SIZE)
+		aIt[FX_NO]   := aKid[nI]
+		aIt[FX_CS]   := oCs
+		aIt[FX_M]    := oL:Marg(oCs, nCw)
+		aIt[FX_E]    := oL:Edges(oCs, nCw)
+		aIt[FX_GROW] := oCs["flex-grow"]
+		aIt[FX_SHR]  := oCs["flex-shrink"]
+		aIt[FX_ORD]  := oCs["order"]
+		aIt[FX_SEQ]  := nI
+		aIt[FX_FROZ] := .F.
+		aIt[FX_BASE] := 0
+		aIt[FX_MIN]  := 0
+		aIt[FX_MAX]  := 1000000
+		aIt[FX_MAIN] := 0
+		aIt[FX_CRS]  := 0
+		aIt[FX_MG]   := 0
+		aIt[FX_TMP]  := 0
+		aIt[FX_BH]   := 0
+		aIt[FX_RES]  := {}
+		xAu := oCs["margin-top"]
+		aIt[FX_AT]   := JcHtmFxAu(xAu)
+		xAu := oCs["margin-bottom"]
+		aIt[FX_AB]   := JcHtmFxAu(xAu)
+		AAdd(aOut, aIt)
+	Next nI
+	// ordenacao estavel por order
+	For nI := 2 To Len(aOut)
+		aIt := aOut[nI]
+		nJ := nI - 1
+		While nJ >= 1 .And. aOut[nJ][FX_ORD] > aIt[FX_ORD]
+			aOut[nJ + 1] := aOut[nJ]
+			nJ--
+		EndDo
+		aOut[nJ + 1] := aIt
+	Next nI
+
+Return aOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} FxBasis
+Calcula tamanho base, minimo e maximo (externos, com margens) de um item no eixo principal horizontal (linha).
+/*/
+Method FxBasis( aIt, nCw, lRow ) Class Flow
+
+	Local oL   := ::oL
+	Local oCs  := aIt[FX_CS]
+	Local aE   := aIt[FX_E]
+	Local aM   := aIt[FX_M]
+	Local nPad := aE[ED_PL] + aE[ED_PR] + aE[ED_BL] + aE[ED_BR]
+	Local lBb  := (oCs["box-sizing"] == "border-box")
+	Local xB   := oCs["flex-basis"]
+	Local xW   := oCs["width"]
+	Local xMn  := oCs["min-width"]
+	Local xMx  := oCs["max-width"]
+	Local nMg  := aM[2] + aM[4]
+	Local aMm  := Nil
+	Local nBw  := 0
+	Local nMin := 0
+	Local nMax := 1000000
+	Local nSpec := -1
+	Local nAuto := 0
+
+	aIt[FX_MG] := nMg
+	If JcHtmFxPc(xB)
+		nSpec := oL:oU:Res(xB, nCw)
+		If .Not. lBb
+			nSpec += nPad
+		EndIf
+	ElseIf JcHtmFxPc(xW)
+		nSpec := oL:oU:Res(xW, nCw)
+		If .Not. lBb
+			nSpec += nPad
+		EndIf
+	EndIf
+	// largura minima e maxima do conteudo (percorre a subarvore): so quando o resultado usa (base automatica ou minimo automatico)
+	If nSpec < 0 .Or. (.Not. JcHtmFxPc(xMn) .And. oCs["overflow"] == "visible")
+		aMm := oL:MMb(aIt[FX_NO])
+	EndIf
+	If nSpec >= 0
+		nBw := Max(nSpec, nPad)
+	Else
+		nBw := Max(aMm[2] - nMg, nPad)
+	EndIf
+	If ValType(aMm) == "A"
+		nAuto := Max(aMm[1] - nMg, nPad)
+	EndIf
+	If JcHtmFxPc(xMn)
+		nMin := oL:oU:Res(xMn, nCw)
+		If .Not. lBb
+			nMin += nPad
+		EndIf
+	Else
+		If nSpec >= 0
+			nMin := Min(nAuto, nSpec)
+		Else
+			nMin := nAuto
+		EndIf
+		If .Not. (oCs["overflow"] == "visible")
+			nMin := 0
+		EndIf
+	EndIf
+	If JcHtmFxPc(xMx)
+		nMax := oL:oU:Res(xMx, nCw)
+		If .Not. lBb
+			nMax += nPad
+		EndIf
+	EndIf
+	nMin := Min(nMin, nMax)
+	aIt[FX_BASE] := nBw + nMg
+	aIt[FX_MIN]  := nMin + nMg
+	aIt[FX_MAX]  := nMax + nMg
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} FxResolve
+Resolve os comprimentos flexiveis de uma linha (crescer/encolher com min e max). Grava FX_MAIN (externo) de cada item.
+/*/
+Method FxResolve( aLn, nAvail, nGap ) Class Flow
+
+	Local nN     := Len(aLn)
+	Local nSum   := nGap * Max(nN - 1, 0)
+	Local lGrow  := .F.
+	Local nI     := 0
+	Local nIt    := 0
+	Local nUsed  := 0
+	Local nFac   := 0
+	Local nFree  := 0
+	Local nViol  := 0
+	Local nT     := 0
+	Local nC     := 0
+	Local nOpen  := 0
+	Local nHyp   := 0
+
+	For nI := 1 To nN
+		nHyp := Max(Min(aLn[nI][FX_BASE], aLn[nI][FX_MAX]), aLn[nI][FX_MIN])
+		nSum += nHyp
+	Next nI
+	lGrow := (nSum < nAvail)
+	For nI := 1 To nN
+		nHyp := Max(Min(aLn[nI][FX_BASE], aLn[nI][FX_MAX]), aLn[nI][FX_MIN])
+		aLn[nI][FX_MAIN] := nHyp
+		aLn[nI][FX_FROZ] := .F.
+		If lGrow
+			If aLn[nI][FX_GROW] <= 0 .Or. aLn[nI][FX_BASE] > nHyp
+				aLn[nI][FX_FROZ] := .T.
+			EndIf
+		Else
+			If aLn[nI][FX_SHR] <= 0 .Or. aLn[nI][FX_BASE] < nHyp
+				aLn[nI][FX_FROZ] := .T.
+			EndIf
+		EndIf
+	Next nI
+
+	For nIt := 1 To nN + 1
+		nUsed := nGap * Max(nN - 1, 0)
+		nFac  := 0
+		nOpen := 0
+		For nI := 1 To nN
+			If aLn[nI][FX_FROZ]
+				nUsed += aLn[nI][FX_MAIN]
+			Else
+				nUsed += aLn[nI][FX_BASE]
+				nOpen++
+				If lGrow
+					nFac += aLn[nI][FX_GROW]
+				Else
+					nFac += aLn[nI][FX_SHR] * (aLn[nI][FX_BASE] - aLn[nI][FX_MG])
+				EndIf
+			EndIf
+		Next nI
+		If nOpen == 0
+			Exit
+		EndIf
+		nFree := nAvail - nUsed
+		nViol := 0
+		For nI := 1 To nN
+			If .Not. aLn[nI][FX_FROZ]
+				If lGrow
+					nT := aLn[nI][FX_BASE] + ((nFree * aLn[nI][FX_GROW]) / Max(nFac, 1))
+				Else
+					If nFac > 0
+						nT := aLn[nI][FX_BASE] + ((nFree * aLn[nI][FX_SHR] * (aLn[nI][FX_BASE] - aLn[nI][FX_MG])) / nFac)
+					Else
+						nT := aLn[nI][FX_BASE]
+					EndIf
+				EndIf
+				nC := Max(Min(nT, aLn[nI][FX_MAX]), aLn[nI][FX_MIN])
+				aLn[nI][FX_TMP]  := nC - nT
+				aLn[nI][FX_MAIN] := nC
+				nViol += (nC - nT)
+			EndIf
+		Next nI
+		If Abs(nViol) < 0.001
+			Exit
+		EndIf
+		For nI := 1 To nN
+			If .Not. aLn[nI][FX_FROZ]
+				If nViol > 0 .And. aLn[nI][FX_TMP] > 0.001
+					aLn[nI][FX_FROZ] := .T.
+				ElseIf nViol < 0 .And. aLn[nI][FX_TMP] < -0.001
+					aLn[nI][FX_FROZ] := .T.
+				EndIf
+			EndIf
+		Next nI
+	Next nIt
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Flex
+Layout do conteudo de um conteiner flex a partir de (nCx, nCy) na largura nCw. nHin = altura interna definida (-1 = auto).
+Devolve a altura do conteudo.
+/*/
+Method Flex( aNo, nCx, nCy, nCw, nHin ) Class Flow
+
+	Local oCs  := aNo[ND_CS]
+	Local cDir := oCs["flex-direction"]
+	Local aIt  := ::Items(aNo, nCw, nCx, nCy)
+
+	If Len(aIt) == 0
+		Return 0
+	EndIf
+	If cDir == "column" .Or. cDir == "column-reverse"
+		Return ::FlexCol(aNo, aIt, nCx, nCy, nCw, nHin)
+	EndIf
+
+Return ::FlexRow(aNo, aIt, nCx, nCy, nCw, nHin)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} FlexRow
+Flex com eixo principal horizontal (row, row-reverse), com quebra em linhas (wrap).
+/*/
+Method FlexRow( aNo, aIt, nCx, nCy, nCw, nHin ) Class Flow
+
+	Local oL    := ::oL
+	Local oCs   := aNo[ND_CS]
+	Local lRev  := (oCs["flex-direction"] == "row-reverse")
+	Local lWrap := .Not. (oCs["flex-wrap"] == "nowrap")
+	Local nCg   := oCs["column-gap"]
+	Local nRg   := oCs["row-gap"]
+	Local aLns  := {}
+	Local aLn   := {}
+	Local aLc   := {}
+	Local nI    := 0
+	Local nJ    := 0
+	Local nFh1  := -1
+	Local nAcc  := 0
+	Local nHyp  := 0
+	Local nBw   := 0
+	Local aR    := {}
+	Local nTot  := 0
+	Local nLc   := 0
+	Local nUsed := 0
+	Local nFree := 0
+	Local nAuto := 0
+	Local aJs   := {}
+	Local nX    := 0
+	Local nY    := nCy
+	Local aIt1  := {}
+	Local cAl   := ""
+	Local nOff  := 0
+	Local nTgt  := 0
+	Local nExtra := 0
+	Local nSob  := 0
+	Local cAc   := ""
+	Local nYs   := 0
+	Local aOrd  := {}
+	Local aAcJ  := {}
+	Local nMn   := oL:nFxMn
+	Local nOp0  := 0
+	Local nAb0  := 0
+	Local aFh   := {}
+	Local lRe   := .F.
+
+	oL:nFxMn := -1
+	For nI := 1 To Len(aIt)
+		::FxBasis(aIt[nI], nCw, .T.)
+	Next nI
+	aLn := {}
+	nAcc := 0
+	For nI := 1 To Len(aIt)
+		nHyp := Max(Min(aIt[nI][FX_BASE], aIt[nI][FX_MAX]), aIt[nI][FX_MIN])
+		If lWrap .And. Len(aLn) > 0 .And. (nAcc + nCg + nHyp) > (nCw + 0.01)
+			AAdd(aLns, aLn)
+			aLn := {}
+			nAcc := 0
+		EndIf
+		If Len(aLn) > 0
+			nAcc += nCg
+		EndIf
+		nAcc += nHyp
+		AAdd(aLn, aIt[nI])
+	Next nI
+	If Len(aLn) > 0
+		AAdd(aLns, aLn)
+	EndIf
+
+	// tamanhos principais e layout de cada item (altura)
+	aLc := Array(Len(aLns))
+	For nI := 1 To Len(aLns)
+		aLn := aLns[nI]
+		::FxResolve(aLn, nCw, nCg)
+		nLc  := 0
+		nOp0 := Len(oL:aOps)
+		nAb0 := Len(oL:aCb[Len(oL:aCb)][5])
+		aFh  := Array(Len(aLn))
+		For nJ := 1 To Len(aLn)
+			aIt1 := aLn[nJ]
+			nBw  := Max(aIt1[FX_MAIN] - aIt1[FX_MG], 0)
+			nFh1 := -1
+			If nHin >= 0 .And. Len(aLns) == 1
+				cAl := aIt1[FX_CS]["align-self"]
+				If cAl == "auto"
+					cAl := oCs["align-items"]
+				EndIf
+				If (cAl == "normal" .Or. cAl == "stretch") .And. .Not. JcHtmFxPc(aIt1[FX_CS]["height"]) .And. .Not. (aIt1[FX_AT] .Or. aIt1[FX_AB])
+					nFh1 := Max(nHin - aIt1[FX_M][1] - aIt1[FX_M][3], 0)
+				EndIf
+			EndIf
+			aFh[nJ] := nFh1
+			aR   := ::LItem(aIt1[FX_NO], nBw, nFh1, nCw)
+			aIt1[FX_RES] := aR
+			aIt1[FX_BH]  := aR[1]
+			aIt1[FX_CRS] := aR[1] + aIt1[FX_M][1] + aIt1[FX_M][3]
+			nLc := Max(nLc, aIt1[FX_CRS])
+		Next nJ
+		// item que tambem e flex e sera esticado pela linha: a linha e refeita com a altura final, para ele redistribuir o
+		// conteudo dentro dela (space-between, align-items center)
+		lRe := .F.
+		For nJ := 1 To Len(aLn)
+			aIt1 := aLn[nJ]
+			cAl  := aIt1[FX_CS]["align-self"]
+			If cAl == "auto"
+				cAl := oCs["align-items"]
+			EndIf
+			If (cAl == "normal" .Or. cAl == "stretch") .And. "flex" $ aIt1[FX_CS]["display"] .And. .Not. JcHtmFxPc(aIt1[FX_CS]["height"]) .And. .Not. (aIt1[FX_AT] .Or. aIt1[FX_AB])
+				If aIt1[FX_CRS] < nLc - 0.5
+					aFh[nJ] := nLc - aIt1[FX_M][1] - aIt1[FX_M][3]
+					lRe := .T.
+				EndIf
+			EndIf
+		Next nJ
+		If lRe
+			ASize(oL:aOps, nOp0)
+			ASize(oL:aCb[Len(oL:aCb)][5], nAb0)
+			For nJ := 1 To Len(aLn)
+				aIt1 := aLn[nJ]
+				aR   := ::LItem(aIt1[FX_NO], Max(aIt1[FX_MAIN] - aIt1[FX_MG], 0), aFh[nJ], nCw)
+				aIt1[FX_RES] := aR
+				aIt1[FX_BH]  := aR[1]
+				aIt1[FX_CRS] := aR[1] + aIt1[FX_M][1] + aIt1[FX_M][3]
+			Next nJ
+		EndIf
+		aLc[nI] := nLc
+	Next nI
+
+	// linha unica com altura definida: a linha ocupa todo o conteiner
+	nTot := nRg * Max(Len(aLns) - 1, 0)
+	For nI := 1 To Len(aLc)
+		nTot += aLc[nI]
+	Next nI
+	If nHin >= 0
+		If Len(aLns) == 1
+			aLc[1] := Max(nHin, 0)
+			nTot   := aLc[1]
+		Else
+			nFree := nHin - nTot
+			cAc   := oCs["align-content"]
+			If nFree > 0.001
+				If cAc == "normal" .Or. cAc == "stretch"
+					nExtra := nFree / Len(aLns)
+					For nI := 1 To Len(aLc)
+						aLc[nI] += nExtra
+					Next nI
+					nTot := nHin
+				Else
+					aAcJ := JcHtmFxJs(cAc, nFree, Len(aLns), .F.)
+					nYs  := aAcJ[1]
+					nSob := aAcJ[2]
+				EndIf
+			EndIf
+		EndIf
+	EndIf
+
+	If nHin < 0 .And. nMn > 0 .And. Len(aLns) == 1
+		aLc[1] := Max(aLc[1], nMn)
+		nTot   := aLc[1]
+	EndIf
+
+	nY := nCy + nYs
+	For nI := 1 To Len(aLns)
+		aLn := aLns[nI]
+		nLc := aLc[nI]
+		nUsed := nCg * Max(Len(aLn) - 1, 0)
+		nAuto := 0
+		For nJ := 1 To Len(aLn)
+			nUsed += aLn[nJ][FX_MAIN]
+			If aLn[nJ][FX_M][5]
+				nAuto++
+			EndIf
+			If aLn[nJ][FX_M][6]
+				nAuto++
+			EndIf
+		Next nJ
+		nFree := nCw - nUsed
+		nExtra := 0
+		If nFree > 0.001 .And. nAuto > 0
+			nExtra := nFree / nAuto
+			nFree  := 0
+		EndIf
+		aJs := JcHtmFxJs(oCs["justify-content"], nFree, Len(aLn), lRev)
+		nX  := nCx + aJs[1]
+		If lRev
+			aOrd := {}
+			For nJ := Len(aLn) To 1 Step -1
+				AAdd(aOrd, aLn[nJ])
+			Next nJ
+		Else
+			aOrd := aLn
+		EndIf
+		For nJ := 1 To Len(aOrd)
+			aIt1 := aOrd[nJ]
+			aR   := aIt1[FX_RES]
+			If aIt1[FX_M][5]
+				nX += nExtra
+			EndIf
+			cAl := aIt1[FX_CS]["align-self"]
+			If cAl == "auto"
+				cAl := oCs["align-items"]
+			EndIf
+			nOff := 0
+			nTgt := nLc - aIt1[FX_M][1] - aIt1[FX_M][3]
+			If aIt1[FX_AT] .Or. aIt1[FX_AB]
+				If aIt1[FX_AT] .And. aIt1[FX_AB]
+					nOff := Max((nLc - aIt1[FX_CRS]) / 2, 0)
+				ElseIf aIt1[FX_AT]
+					nOff := Max(nLc - aIt1[FX_CRS], 0)
+				EndIf
+			ElseIf (cAl == "normal" .Or. cAl == "stretch") .And. aIt1[FX_CS]["display"] == "table"
+				// tabela como item flex: o Chrome estica o envoltorio e centra a tabela na vertical (nao estica a tabela)
+				nOff := Max((nLc - aIt1[FX_CRS]) / 2, 0)
+			ElseIf cAl == "normal" .Or. cAl == "stretch"
+				If .Not. JcHtmFxPc(aIt1[FX_CS]["height"])
+					If nTgt > aR[1]
+						::Stretch(aR, nTgt - aR[1])
+						aIt1[FX_BH] := aR[1]
+					EndIf
+				EndIf
+			ElseIf cAl == "center"
+				nOff := (nLc - aIt1[FX_CRS]) / 2
+			ElseIf cAl == "flex-end" .Or. cAl == "end" .Or. cAl == "self-end"
+				nOff := nLc - aIt1[FX_CRS]
+			EndIf
+			If aR[3] >= aR[2]
+				oL:ShiftOps(aR[2], aR[3], nX + aIt1[FX_M][4], nY + aIt1[FX_M][1] + nOff)
+			EndIf
+			If aIt1[FX_CS]["position"] == "relative" .Or. aIt1[FX_CS]["position"] == "sticky"
+				oL:PosRel(aIt1[FX_CS], aR[2], aR[3], nCw)
+			EndIf
+			nX += aIt1[FX_MAIN] + aJs[2] + nCg
+			If aIt1[FX_M][6]
+				nX += nExtra
+			EndIf
+		Next nJ
+		nY += nLc + nRg + nSob
+	Next nI
+
+Return nTot
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} FlexCol
+Flex com eixo principal vertical (column, column-reverse). Itens empilhados; crescimento so quando a altura e definida.
+/*/
+Method FlexCol( aNo, aIt, nCx, nCy, nCw, nHin ) Class Flow
+
+	Local oL    := ::oL
+	Local oCs   := aNo[ND_CS]
+	Local lRev  := (oCs["flex-direction"] == "column-reverse")
+	Local nRg   := oCs["row-gap"]
+	Local nI    := 0
+	Local aI1   := {}
+	Local aM    := {}
+	Local aE    := {}
+	Local aMm   := {}
+	Local nBw   := 0
+	Local nPad  := 0
+	Local aR    := {}
+	Local cAl   := ""
+	Local xW    := Nil
+	Local nSum  := 0
+	Local nFree := 0
+	Local nGr   := 0
+	Local aJs   := {}
+	Local nY    := nCy
+	Local nX    := 0
+	Local nAvl  := 0
+	Local aOrd  := {}
+	Local nDel  := 0
+	Local nAuto := 0
+	Local nExtra := 0
+	Local nOutW := 0
+	Local aPend := {}
+	Local nJ    := 0
+
+	For nI := 1 To Len(aIt)
+		aI1  := aIt[nI]
+		aM   := aI1[FX_M]
+		aE   := aI1[FX_E]
+		nPad := aE[ED_PL] + aE[ED_PR] + aE[ED_BL] + aE[ED_BR]
+		xW   := aI1[FX_CS]["width"]
+		cAl  := aI1[FX_CS]["align-self"]
+		If cAl == "auto"
+			cAl := oCs["align-items"]
+		EndIf
+		nAvl := Max(nCw - aM[2] - aM[4], 0)
+		If JcHtmFxPc(xW)
+			nBw := oL:oU:Res(xW, nCw)
+			If .Not. (aI1[FX_CS]["box-sizing"] == "border-box")
+				nBw += nPad
+			EndIf
+		ElseIf (cAl == "normal" .Or. cAl == "stretch") .And. .Not. (aM[5] .Or. aM[6])
+			nBw := nAvl
+		Else
+			aMm := oL:MMb(aI1[FX_NO])
+			nBw := Min(aMm[2] - aM[2] - aM[4], Max(aMm[1] - aM[2] - aM[4], nAvl))
+		EndIf
+		nBw := Max(nBw, nPad)
+		aI1[FX_CRS] := nBw
+		aI1[FX_TMP] := nBw
+		nGr  += aI1[FX_GROW]
+		If nHin >= 0 .And. aI1[FX_GROW] > 0
+			AAdd(aPend, nI)
+			Loop
+		EndIf
+		aR  := ::LItem(aI1[FX_NO], nBw, -1, nCw)
+		aI1[FX_RES] := aR
+		aI1[FX_BH]  := aR[1]
+		aI1[FX_MAIN] := aR[1] + aM[1] + aM[3]
+		nSum += aI1[FX_MAIN]
+	Next nI
+	nSum += nRg * Max(Len(aIt) - 1, 0)
+	If Len(aPend) > 0
+		nFree := Max(nHin - nSum, 0)
+		For nJ := 1 To Len(aPend)
+			aI1 := aIt[aPend[nJ]]
+			aM  := aI1[FX_M]
+			nDel := (nFree * aI1[FX_GROW]) / Max(nGr, 1)
+			nDel := Max(nDel, 0)
+			aR  := ::LItem(aI1[FX_NO], aI1[FX_TMP], Max(nDel - aM[1] - aM[3], 0), nCw)
+			aI1[FX_RES] := aR
+			aI1[FX_BH]  := aR[1]
+			aI1[FX_MAIN] := aR[1] + aM[1] + aM[3]
+			nSum += aI1[FX_MAIN]
+		Next nJ
+		nGr := 0
+	EndIf
+
+	nFree := 0
+	If nHin >= 0
+		nFree := nHin - nSum
+		If nFree > 0.001 .And. nGr > 0
+			For nI := 1 To Len(aIt)
+				aI1 := aIt[nI]
+				If aI1[FX_GROW] > 0
+					nDel := (nFree * aI1[FX_GROW]) / Max(nGr, 1)
+					::Stretch(aI1[FX_RES], nDel)
+					aI1[FX_BH]   := aI1[FX_RES][1]
+					aI1[FX_MAIN] += nDel
+				EndIf
+			Next nI
+			nFree := nFree * (1 - Min(nGr, 1))
+		EndIf
+	EndIf
+	For nI := 1 To Len(aIt)
+		If aIt[nI][FX_AT]
+			nAuto++
+		EndIf
+		If aIt[nI][FX_AB]
+			nAuto++
+		EndIf
+	Next nI
+	If nFree > 0.001 .And. nAuto > 0
+		nExtra := nFree / nAuto
+		nFree  := 0
+	EndIf
+	aJs := JcHtmFxJs(oCs["justify-content"], nFree, Len(aIt), lRev)
+	nY  := nCy + aJs[1]
+	If lRev
+		For nI := Len(aIt) To 1 Step -1
+			AAdd(aOrd, aIt[nI])
+		Next nI
+	Else
+		aOrd := aIt
+	EndIf
+	For nI := 1 To Len(aOrd)
+		aI1 := aOrd[nI]
+		aM  := aI1[FX_M]
+		aR  := aI1[FX_RES]
+		cAl := aI1[FX_CS]["align-self"]
+		If cAl == "auto"
+			cAl := oCs["align-items"]
+		EndIf
+		nOutW := aI1[FX_TMP] + aM[2] + aM[4]
+		nX := nCx + aM[4]
+		If aM[5] .And. aM[6]
+			nX := nCx + ((nCw - nOutW) / 2) + aM[4]
+		ElseIf aM[5]
+			nX := nCx + nCw - aM[2] - aI1[FX_TMP]
+		ElseIf cAl == "center"
+			nX := nCx + ((nCw - nOutW) / 2) + aM[4]
+		ElseIf cAl == "flex-end" .Or. cAl == "end" .Or. cAl == "self-end"
+			nX := nCx + nCw - aM[2] - aI1[FX_TMP]
+		EndIf
+		If aI1[FX_AT]
+			nY += nExtra
+		EndIf
+		If aR[3] >= aR[2]
+			oL:ShiftOps(aR[2], aR[3], nX, nY + aM[1])
+		EndIf
+		If aI1[FX_CS]["position"] == "relative" .Or. aI1[FX_CS]["position"] == "sticky"
+			oL:PosRel(aI1[FX_CS], aR[2], aR[3], nCw)
+		EndIf
+		nY += aI1[FX_MAIN] + aJs[2] + nRg
+		If aI1[FX_AB]
+			nY += nExtra
+		EndIf
+	Next nI
+
+Return nSum
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} MMFlex
+Minimo e maximo (largura) do conteiner flex, sem o preenchimento do proprio conteiner.
+/*/
+Method MMFlex( aNo ) Class Flow
+
+	Local oL    := ::oL
+	Local oCs   := aNo[ND_CS]
+	Local aKid  := aNo[ND_KID]
+	Local lRow  := .Not. (oCs["flex-direction"] == "column" .Or. oCs["flex-direction"] == "column-reverse")
+	Local lWrap := .Not. (oCs["flex-wrap"] == "nowrap")
+	Local nCg   := oCs["column-gap"]
+	Local nMn   := 0
+	Local nMx   := 0
+	Local nN    := 0
+	Local nI    := 0
+	Local aR    := {}
+	Local cPs   := ""
+
+	::Anon(aNo)
+	For nI := 1 To Len(aKid)
+		If aKid[nI][ND_TAG] == ""
+			Loop
+		EndIf
+		cPs := aKid[nI][ND_CS]["position"]
+		If aKid[nI][ND_CS]["display"] == "none" .Or. cPs == "absolute" .Or. cPs == "fixed"
+			Loop
+		EndIf
+		aR := oL:MMb(aKid[nI])
+		nN++
+		If lRow
+			If lWrap
+				nMn := Max(nMn, aR[1])
+			Else
+				nMn += aR[1]
+			EndIf
+			nMx += aR[2]
+		Else
+			nMn := Max(nMn, aR[1])
+			nMx := Max(nMx, aR[2])
+		EndIf
+	Next nI
+	If lRow .And. nN > 1
+		nMx += nCg * (nN - 1)
+		If .Not. lWrap
+			nMn += nCg * (nN - 1)
+		EndIf
+	EndIf
+
+Return {nMn, nMx}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} QueueAbs
+Registra um elemento absolute/fixed para ser posicionado quando o bloco de contencao terminar o layout.
+/*/
+Method QueueAbs( aNo, nSx, nSy, nW, cPs ) Class Flow
+
+	Local oL  := ::oL
+	Local nIx := Len(oL:aCb)
+	Local aRec := {}
+	Local cId  := ""
+	Local nI   := 0
+
+	If cPs == "fixed"
+		// fica para o fim do documento (Layout:Fixos); o mesmo elemento pode passar aqui na medicao e no desenho
+		If .Not. aNo[ND_ATT]:hasProperty("data-fix")
+			aNo[ND_ATT]["data-fix"] := FwUUIDv4()
+		EndIf
+		cId := aNo[ND_ATT]["data-fix"]
+		For nI := 1 To Len(oL:aFixQ)
+			If oL:aFixQ[nI][4] == cId
+				oL:aFixQ[nI] := {aNo, nSx, nSy, cId}
+				Return Nil
+			EndIf
+		Next nI
+		AAdd(oL:aFixQ, {aNo, nSx, nSy, cId})
+		Return Nil
+	EndIf
+	aRec := oL:aCb[nIx]
+	If aRec[6] == oL:nCell
+		AAdd(aRec[5], {aNo, nSx, nSy})
+	Else
+		::LayAbs(aNo, nSx, nSy, {nSx, nSy, nW, 0})
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} FlushAbs
+Posiciona os absolute pendentes de um bloco de contencao cuja altura (area de preenchimento) agora e conhecida.
+/*/
+Method FlushAbs( aRec, nH ) Class Flow
+
+	Local nI  := 0
+	Local aPd := aRec[5]
+	Local aCb := {aRec[1], aRec[2], aRec[3], nH}
+
+	aRec[5] := {}
+	For nI := 1 To Len(aPd)
+		::LayAbs(aPd[nI][1], aPd[nI][2], aPd[nI][3], aCb)
+	Next nI
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} LayAbs
+Layout de um elemento absolute/fixed no bloco de contencao aCb = {x, y, largura, altura} (area de preenchimento).
+/*/
+Method LayAbs( aNo, nSx, nSy, aCb ) Class Flow
+
+	Local oL   := ::oL
+	Local oCs  := aNo[ND_CS]
+	Local nW   := aCb[3]
+	Local nH   := aCb[4]
+	Local aM   := oL:Marg(oCs, nW)
+	Local aE   := oL:Edges(oCs, nW)
+	Local xL   := oCs["left"]
+	Local xR   := oCs["right"]
+	Local xT   := oCs["top"]
+	Local xB   := oCs["bottom"]
+	Local xW   := oCs["width"]
+	Local xHt  := oCs["height"]
+	Local lL   := JcHtmFxPc(xL)
+	Local lR   := JcHtmFxPc(xR)
+	Local lT   := JcHtmFxPc(xT)
+	Local lB   := JcHtmFxPc(xB)
+	Local nL   := 0
+	Local nR   := 0
+	Local nT   := 0
+	Local nB   := 0
+	Local nPad := aE[ED_PL] + aE[ED_PR] + aE[ED_BL] + aE[ED_BR]
+	Local nMgH := aM[2] + aM[4]
+	Local nMgV := aM[1] + aM[3]
+	Local nBw  := 0
+	Local nFh  := -1
+	Local aMm  := {}
+	Local nAvl := 0
+	Local aRs  := {}
+	Local nX   := 0
+	Local nY   := 0
+	Local xMx  := oCs["max-width"]
+	Local nLim := 0
+
+	If aNo[ND_TAG] == "img"
+		Return ::AbsImg(aNo, nSx, nSy, aCb)
+	EndIf
+	If lL
+		nL := oL:oU:Res(xL, nW)
+	EndIf
+	If lR
+		nR := oL:oU:Res(xR, nW)
+	EndIf
+	If lT
+		nT := oL:oU:Res(xT, nH)
+	EndIf
+	If lB
+		nB := oL:oU:Res(xB, nH)
+	EndIf
+	If JcHtmFxPc(xW)
+		nBw := oL:oU:Res(xW, nW)
+		If .Not. (oCs["box-sizing"] == "border-box")
+			nBw += nPad
+		EndIf
+	ElseIf lL .And. lR
+		nBw := nW - nL - nR - nMgH
+	Else
+		aMm  := oL:MMb(aNo)
+		nAvl := nW - nMgH
+		If lL
+			nAvl -= nL
+		EndIf
+		If lR
+			nAvl -= nR
+		EndIf
+		nBw := Min(aMm[2] - nMgH, Max(aMm[1] - nMgH, nAvl))
+	EndIf
+	If JcHtmFxPc(xMx)
+		nLim := oL:oU:Res(xMx, nW)
+		If .Not. (oCs["box-sizing"] == "border-box")
+			nLim += nPad
+		EndIf
+		nBw := Min(nBw, nLim)
+	EndIf
+	nBw := Max(nBw, nPad)
+	If .Not. JcHtmFxPc(xHt) .And. lT .And. lB
+		nFh := Max(nH - nT - nB - nMgV, 0)
+	EndIf
+
+	aRs := ::LItem(aNo, nBw, nFh, nW)
+	If lL
+		nX := aCb[1] + nL + aM[4]
+	ElseIf lR
+		nX := aCb[1] + nW - nR - aM[2] - nBw
+	Else
+		nX := nSx + aM[4]
+	EndIf
+	If lT
+		nY := aCb[2] + nT + aM[1]
+	ElseIf lB
+		nY := aCb[2] + nH - nB - aM[3] - aRs[1]
+	Else
+		nY := nSy + aM[1]
+	EndIf
+	If aRs[3] >= aRs[2]
+		oL:ShiftOps(aRs[2], aRs[3], nX, nY)
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} AbsImg
+Imagem absolute/fixed (marca d'agua, por exemplo): uma caixa substituida, sem filhos, desenhada como a imagem inline no
+ponto indicado por left/right/top/bottom dentro do bloco de contencao aCb = {x, y, largura, altura}.
+/*/
+Method AbsImg( aNo, nSx, nSy, aCb ) Class Flow
+
+	Local oL   := ::oL
+	Local oCs  := aNo[ND_CS]
+	Local nW   := aCb[3]
+	Local nH   := aCb[4]
+	Local aM   := oL:Marg(oCs, nW)
+	Local xL   := oCs["left"]
+	Local xR   := oCs["right"]
+	Local xT   := oCs["top"]
+	Local xB   := oCs["bottom"]
+	Local nAv0 := oL:nAv
+	Local aAt  := {}
+	Local aEx  := {}
+	Local nX   := 0
+	Local nY   := 0
+
+	oL:nAv := nW
+	aAt := oL:AtomImg(aNo)
+	oL:nAv := nAv0
+	aEx := aAt[12]
+	If .Not. (ValType(aEx) == "A") .Or. aEx[5] <= 0 .Or. aEx[3] <= 0
+		Return Nil
+	EndIf
+	If JcHtmFxPc(xL)
+		nX := aCb[1] + oL:oU:Res(xL, nW) + aM[4]
+	ElseIf JcHtmFxPc(xR)
+		nX := aCb[1] + nW - oL:oU:Res(xR, nW) - aM[2] - aEx[5]
+	Else
+		nX := nSx + aM[4]
+	EndIf
+	If JcHtmFxPc(xT)
+		nY := aCb[2] + oL:oU:Res(xT, nH) + aM[1]
+	ElseIf JcHtmFxPc(xB)
+		nY := aCb[2] + nH - oL:oU:Res(xB, nH) - aM[3] - aEx[3]
+	Else
+		nY := nSy + aM[1]
+	EndIf
+	AAdd(oL:aOps, {aEx[1], nX, nY, aEx[5], aEx[3], aEx[2]})
+	If Len(aEx) >= 7 .And. ValType(aEx[7]) == "N" .And. aEx[7] < 1
+		oL:Alpha(Len(oL:aOps), Len(oL:aOps), Max(aEx[7], 0))
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmFxTs
+Separa uma lista de trilhas em itens de nivel superior (espacos fora de parenteses); nomes de linha entre colchetes sao ignorados.
+/*/
+Static Function JcHtmFxTs(cS)
+
+	Local aOut := {}
+	Local cCur := ""
+	Local nDp  := 0
+	Local nBr  := 0
+	Local nI   := 0
+	Local cC   := ""
+
+	For nI := 1 To Len(cS)
+		cC := SubStr(cS, nI, 1)
+		If cC == "["
+			nBr++
+		ElseIf cC == "]"
+			nBr := Max(nBr - 1, 0)
+		ElseIf nBr > 0
+			Loop
+		ElseIf cC == "("
+			nDp++
+			cCur += cC
+		ElseIf cC == ")"
+			nDp := Max(nDp - 1, 0)
+			cCur += cC
+		ElseIf (cC == " " .Or. cC == Chr(9) .Or. cC == Chr(10) .Or. cC == Chr(13)) .And. nDp == 0
+			If Len(cCur) > 0
+				AAdd(aOut, cCur)
+				cCur := ""
+			EndIf
+		Else
+			cCur += cC
+		EndIf
+	Next nI
+	If Len(cCur) > 0
+		AAdd(aOut, cCur)
+	EndIf
+
+Return aOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmFxCm
+Divide em duas partes na primeira virgula de nivel superior (dentro de parenteses de funcao).
+/*/
+Static Function JcHtmFxCm(cS)
+
+	Local nDp := 0
+	Local nI  := 0
+	Local cC  := ""
+
+	For nI := 1 To Len(cS)
+		cC := SubStr(cS, nI, 1)
+		If cC == "("
+			nDp++
+		ElseIf cC == ")"
+			nDp--
+		ElseIf cC == "," .And. nDp == 0
+			Return {AllTrim(Left(cS, nI - 1)), AllTrim(SubStr(cS, nI + 1))}
+		EndIf
+	Next nI
+
+Return {AllTrim(cS), ""}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmFxNu
+O texto e um inteiro (com sinal opcional)?
+/*/
+Static Function JcHtmFxNu(cS)
+
+	Local nI := 0
+	Local cC := ""
+
+	If Len(cS) == 0
+		Return .F.
+	EndIf
+	For nI := 1 To Len(cS)
+		cC := SubStr(cS, nI, 1)
+		If .Not. (cC $ "0123456789" .Or. (nI == 1 .And. cC == "-" .And. Len(cS) > 1))
+			Return .F.
+		EndIf
+	Next nI
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmFxOn
+Interpreta um valor de trilha simples: {tipo, valor}. Tipos: px, auto, min, max, fr.
+/*/
+Static Function JcHtmFxOn(cT, nAvail, aCx, oU)
+
+	Local xV := Nil
+	Local cN := ""
+
+	If cT == "auto" .Or. Len(cT) == 0
+		Return {"auto", 0}
+	ElseIf cT == "min-content"
+		Return {"min", 0}
+	ElseIf cT == "max-content"
+		Return {"max", 0}
+	ElseIf Right(cT, 2) == "fr"
+		cN := Left(cT, Len(cT) - 2)
+		If Len(cN) > 0 .And. (Left(cN, 1) $ "0123456789.")
+			Return {"fr", Val(cN)}
+		EndIf
+		Return {"auto", 0}
+	EndIf
+	xV := oU:Dim(cT, aCx)
+	If ValType(xV) == "N"
+		Return {"px", xV}
+	ElseIf ValType(xV) == "C" .And. Left(xV, 2) == "p:"
+		If nAvail >= 0
+			Return {"px", oU:Res(xV, nAvail)}
+		EndIf
+	EndIf
+
+Return {"auto", 0}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmFxTk
+Interpreta uma trilha (px, %, fr, auto, min/max-content, minmax(), fit-content()): {tipoMin, valorMin, tipoMax, valorMax}.
+/*/
+Static Function JcHtmFxTk(cT, nAvail, aCx, oU)
+
+	Local aP  := {}
+	Local aA  := {}
+	Local aB  := {}
+	Local cIn := ""
+
+	If Left(cT, 7) == "minmax("
+		cIn := SubStr(cT, 8, Len(cT) - 8)
+		aP  := JcHtmFxCm(cIn)
+		aA  := JcHtmFxOn(aP[1], nAvail, aCx, oU)
+		aB  := JcHtmFxOn(aP[2], nAvail, aCx, oU)
+		If aA[1] == "fr"
+			aA := {"auto", 0}
+		EndIf
+		Return {aA[1], aA[2], aB[1], aB[2]}
+	ElseIf Left(cT, 12) == "fit-content("
+		aA := JcHtmFxOn(SubStr(cT, 13, Len(cT) - 13), nAvail, aCx, oU)
+		Return {"auto", 0, "fit", aA[2]}
+	EndIf
+	aA := JcHtmFxOn(cT, nAvail, aCx, oU)
+	If aA[1] == "fr"
+		Return {"auto", 0, "fr", aA[2]}
+	EndIf
+
+Return {aA[1], aA[2], aA[1], aA[2]}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmFxTl
+Lista de trilhas de um grid-template-columns/rows (expande repeat()). Cada trilha: ver TK_*.
+/*/
+Static Function JcHtmFxTl(cS, nAvail, nGap, aCx, oU)
+
+	Local aOut := {}
+	Local aTok := JcHtmFxTs(cS)
+	Local nI   := 0
+	Local nJ   := 0
+	Local nK   := 0
+	Local aP   := {}
+	Local aLs  := {}
+	Local nCnt := 0
+	Local nSz  := 0
+	Local aT   := {}
+	Local cCnt := ""
+
+	If cS == "none" .Or. Len(cS) == 0
+		Return aOut
+	EndIf
+	For nI := 1 To Len(aTok)
+		If Left(aTok[nI], 7) == "repeat("
+			aP   := JcHtmFxCm(SubStr(aTok[nI], 8, Len(aTok[nI]) - 8))
+			aLs  := JcHtmFxTs(aP[2])
+			cCnt := aP[1]
+			If cCnt == "auto-fill" .Or. cCnt == "auto-fit"
+				nSz := 0
+				For nJ := 1 To Len(aLs)
+					aT := JcHtmFxTk(aLs[nJ], nAvail, aCx, oU)
+					If aT[1] == "px"
+						nSz += aT[2]
+					ElseIf aT[3] == "px"
+						nSz += aT[4]
+					Else
+						nSz += 1
+					EndIf
+				Next nJ
+				nSz += nGap * Len(aLs)
+				If nAvail >= 0 .And. nSz > 0
+					nCnt := Max(Int((nAvail + nGap) / nSz), 1)
+				Else
+					nCnt := 1
+				EndIf
+			Else
+				nCnt := Max(Int(Val(cCnt)), 1)
+			EndIf
+			For nK := 1 To nCnt
+				For nJ := 1 To Len(aLs)
+					aT := JcHtmFxTk(aLs[nJ], nAvail, aCx, oU)
+					AAdd(aOut, {aT[1], aT[2], aT[3], aT[4], 0, 0, 0, 0, 0})
+				Next nJ
+			Next nK
+		Else
+			aT := JcHtmFxTk(aTok[nI], nAvail, aCx, oU)
+			AAdd(aOut, {aT[1], aT[2], aT[3], aT[4], 0, 0, 0, 0, 0})
+		EndIf
+	Next nI
+
+Return aOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmFxLn
+Linha de grid de uma propriedade grid-column-start etc.: {tipo, n}. Tipos: a auto, n numero de linha, s span.
+/*/
+Static Function JcHtmFxLn(cV)
+
+	Local cK := AllTrim(cV)
+
+	If Len(cK) == 0 .Or. cK == "auto"
+		Return {"a", 0}
+	EndIf
+	If Left(cK, 5) == "span "
+		Return {"s", Max(Int(Val(SubStr(cK, 6))), 1)}
+	EndIf
+	If JcHtmFxNu(cK)
+		Return {"n", Int(Val(cK))}
+	EndIf
+
+Return {"a", 0}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmFxAx
+Posicao e extensao de um item em um eixo: {inicio (0 = automatico), extensao}. nExp = trilhas explicitas.
+/*/
+Static Function JcHtmFxAx(aLs, aLe, nExp)
+
+	Local nSt := 0
+	Local nEn := 0
+	Local nSp := 1
+	Local nT  := 0
+
+	If aLs[1] == "n"
+		nSt := aLs[2]
+		If nSt < 0
+			nSt := nExp + 2 + nSt
+		EndIf
+		If nSt < 1
+			nSt := 0
+		EndIf
+	EndIf
+	If aLe[1] == "n"
+		nEn := aLe[2]
+		If nEn < 0
+			nEn := nExp + 2 + nEn
+		EndIf
+	EndIf
+	If aLs[1] == "n" .And. nSt > 0
+		If aLe[1] == "n" .And. nEn > 0
+			If nEn < nSt
+				nT  := nSt
+				nSt := nEn
+				nEn := nT
+			EndIf
+			nSp := Max(nEn - nSt, 1)
+		ElseIf aLe[1] == "s"
+			nSp := aLe[2]
+		EndIf
+	ElseIf aLs[1] == "s"
+		nSp := aLs[2]
+		If aLe[1] == "n" .And. nEn > 0
+			nSt := Max(nEn - nSp, 1)
+		EndIf
+	ElseIf aLe[1] == "n" .And. nEn > 0
+		nSt := Max(nEn - 1, 1)
+	ElseIf aLe[1] == "s"
+		nSp := aLe[2]
+	EndIf
+
+Return {nSt, nSp}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmFxFr
+A regiao da matriz de ocupacao esta livre? Cresce a matriz em linhas quando preciso.
+/*/
+Static Function JcHtmFxFr(aOcc, nR, nC, nRs, nCs, nCols, lMark)
+
+	Local nI := 0
+	Local nJ := 0
+
+	If (nC + nCs - 1) > nCols
+		Return .F.
+	EndIf
+	While Len(aOcc) < (nR + nRs - 1)
+		AAdd(aOcc, Array(nCols))
+	EndDo
+	For nI := nR To nR + nRs - 1
+		If Len(aOcc[nI]) < nCols
+			ASize(aOcc[nI], nCols)
+		EndIf
+	Next nI
+	For nI := nR To nR + nRs - 1
+		For nJ := nC To nC + nCs - 1
+			If ValType(aOcc[nI][nJ]) == "L" .And. aOcc[nI][nJ]
+				Return .F.
+			EndIf
+		Next nJ
+	Next nI
+	If lMark
+		For nI := nR To nR + nRs - 1
+			For nJ := nC To nC + nCs - 1
+				aOcc[nI][nJ] := .T.
+			Next nJ
+		Next nI
+	EndIf
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmFxAr
+Mapa de areas nomeadas (grid-template-areas): objeto nome -> {linha1, coluna1, linha2, coluna2}; guarda tambem as dimensoes.
+/*/
+Static Function JcHtmFxAr(cA, aDim)
+
+	Local oAr  := JsonObject():New()
+	Local nPos := 1
+	Local cQ   := ""
+	Local nEnd := 0
+	Local cRow := ""
+	Local aNm  := {}
+	Local nR   := 0
+	Local nC   := 0
+	Local cNm  := ""
+	Local aBx  := {}
+
+	aDim[1] := 0
+	aDim[2] := 0
+	If cA == "none" .Or. Len(cA) == 0
+		Return oAr
+	EndIf
+	While nPos <= Len(cA)
+		cQ := SubStr(cA, nPos, 1)
+		If cQ == '"' .Or. cQ == "'"
+			nEnd := At(cQ, cA, nPos + 1)
+			If nEnd == 0
+				Exit
+			EndIf
+			cRow := SubStr(cA, nPos + 1, nEnd - nPos - 1)
+			aNm  := JcHtmFxTs(cRow)
+			nR++
+			aDim[2] := Max(aDim[2], Len(aNm))
+			For nC := 1 To Len(aNm)
+				cNm := aNm[nC]
+				If .Not. (cNm == ".")
+					If oAr:hasProperty(cNm)
+						aBx := oAr[cNm]
+						aBx[1] := Min(aBx[1], nR)
+						aBx[2] := Min(aBx[2], nC)
+						aBx[3] := Max(aBx[3], nR)
+						aBx[4] := Max(aBx[4], nC)
+					Else
+						oAr[cNm] := {nR, nC, nR, nC}
+					EndIf
+				EndIf
+			Next nC
+			nPos := nEnd + 1
+		Else
+			nPos++
+		EndIf
+	EndDo
+	aDim[1] := nR
+
+Return oAr
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmFxCt
+Contribuicao dos itens a cada trilha de um eixo. lCol .T. = colunas (largura minima/maxima); .F. = linhas (altura).
+Itens que ocupam uma trilha somam direto; itens que ocupam varias distribuem o excedente igualmente.
+/*/
+Static Function JcHtmFxCt(aTk, aItems, lCol, nGap)
+
+	Local nI   := 0
+	Local nJ   := 0
+	Local aIt  := {}
+	Local nSt  := 0
+	Local nSp  := 0
+	Local nSumMn := 0
+	Local nSumMx := 0
+	Local nEx  := 0
+
+	For nI := 1 To Len(aTk)
+		aTk[nI][TK_CMIN] := 0
+		aTk[nI][TK_CMAX] := 0
+	Next nI
+	For nI := 1 To Len(aItems)
+		aIt := aItems[nI]
+		If lCol
+			nSt := aIt[GI_C]
+			nSp := aIt[GI_CSP]
+		Else
+			nSt := aIt[GI_R]
+			nSp := aIt[GI_RS]
+		EndIf
+		If nSp == 1
+			aTk[nSt][TK_CMIN] := Max(aTk[nSt][TK_CMIN], aIt[GI_MIN])
+			aTk[nSt][TK_CMAX] := Max(aTk[nSt][TK_CMAX], aIt[GI_MAX])
+		EndIf
+	Next nI
+	For nI := 1 To Len(aItems)
+		aIt := aItems[nI]
+		If lCol
+			nSt := aIt[GI_C]
+			nSp := aIt[GI_CSP]
+		Else
+			nSt := aIt[GI_R]
+			nSp := aIt[GI_RS]
+		EndIf
+		If nSp > 1
+			nSumMn := nGap * (nSp - 1)
+			nSumMx := nGap * (nSp - 1)
+			For nJ := nSt To nSt + nSp - 1
+				nSumMn += aTk[nJ][TK_CMIN]
+				nSumMx += aTk[nJ][TK_CMAX]
+			Next nJ
+			If aIt[GI_MIN] > nSumMn
+				nEx := (aIt[GI_MIN] - nSumMn) / nSp
+				For nJ := nSt To nSt + nSp - 1
+					aTk[nJ][TK_CMIN] += nEx
+				Next nJ
+			EndIf
+			If aIt[GI_MAX] > nSumMx
+				nEx := (aIt[GI_MAX] - nSumMx) / nSp
+				For nJ := nSt To nSt + nSp - 1
+					aTk[nJ][TK_CMAX] += nEx
+				Next nJ
+			EndIf
+		EndIf
+	Next nI
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmFxSz
+Dimensiona as trilhas de um eixo. nAvail < 0: indefinido (tamanho do conteudo); nMode 1 = minimo, 2 = maximo (so intrinseco).
+Devolve o tamanho total (trilhas + espacos).
+/*/
+Static Function JcHtmFxSz(aTk, nAvail, nGap, nMode, lStretchAuto)
+
+	Local nI    := 0
+	Local nN    := Len(aTk)
+	Local aT    := {}
+	Local nBase := 0
+	Local nLim  := 0
+	Local nFree := 0
+	Local nSum  := 0
+	Local nFrS  := 0
+	Local nFlex := 0
+	Local nShare := 0
+	Local nAdd  := 0
+	Local nElig := 0
+	Local nIt   := 0
+	Local nHyp  := 0
+	Local lAgain := .F.
+	Local nTot  := 0
+	Local lFr   := .F.
+	Local nAu   := 0
+
+	For nI := 1 To nN
+		aT := aTk[nI]
+		If aT[TK_KMIN] == "px"
+			nBase := aT[TK_VMIN]
+		ElseIf aT[TK_KMIN] == "max"
+			nBase := aT[TK_CMAX]
+		Else
+			nBase := aT[TK_CMIN]
+		EndIf
+		If aT[TK_KMAX] == "px"
+			nLim := aT[TK_VMAX]
+		ElseIf aT[TK_KMAX] == "fr"
+			nLim := 100000000
+			lFr  := .T.
+		ElseIf aT[TK_KMAX] == "min"
+			nLim := aT[TK_CMIN]
+		ElseIf aT[TK_KMAX] == "fit"
+			nLim := Min(aT[TK_CMAX], Max(aT[TK_CMIN], aT[TK_VMAX]))
+		Else
+			nLim := aT[TK_CMAX]
+		EndIf
+		nLim := Max(nLim, nBase)
+		aT[TK_BASE] := nBase
+		aT[TK_LIM]  := nLim
+		aT[TK_SIZE] := nBase
+	Next nI
+
+	If nAvail < 0
+		For nI := 1 To nN
+			aT := aTk[nI]
+			If nMode == 1
+				aT[TK_SIZE] := aT[TK_BASE]
+			ElseIf aT[TK_KMAX] == "fr"
+				aT[TK_SIZE] := Max(aT[TK_BASE], aT[TK_CMAX])
+			Else
+				aT[TK_SIZE] := aT[TK_LIM]
+			EndIf
+			If nMode == 0 .And. aT[TK_KMAX] == "fr"
+				aT[TK_SIZE] := Max(aT[TK_BASE], aT[TK_CMAX])
+			EndIf
+		Next nI
+	Else
+		For nI := 1 To nN
+			nSum += aTk[nI][TK_SIZE]
+		Next nI
+		nFree := nAvail - nSum - (nGap * Max(nN - 1, 0))
+		// maximizar trilhas (ate o limite finito)
+		For nIt := 1 To nN + 1
+			If nFree <= 0.001
+				Exit
+			EndIf
+			nElig := 0
+			For nI := 1 To nN
+				aT := aTk[nI]
+				If .Not. (aT[TK_KMAX] == "fr") .And. aT[TK_SIZE] < (aT[TK_LIM] - 0.001)
+					nElig++
+				EndIf
+			Next nI
+			If nElig == 0
+				Exit
+			EndIf
+			nShare := nFree / nElig
+			For nI := 1 To nN
+				aT := aTk[nI]
+				If .Not. (aT[TK_KMAX] == "fr") .And. aT[TK_SIZE] < (aT[TK_LIM] - 0.001)
+					nAdd := Min(nShare, aT[TK_LIM] - aT[TK_SIZE])
+					aT[TK_SIZE] += nAdd
+					nFree -= nAdd
+				EndIf
+			Next nI
+		Next nIt
+		If lFr
+			// expandir trilhas flexiveis (fr)
+			For nI := 1 To nN
+				If aTk[nI][TK_KMAX] == "fr"
+					aTk[nI][TK_LIM] := -1
+				EndIf
+			Next nI
+			nFlex := nAvail - (nGap * Max(nN - 1, 0))
+			nFrS  := 0
+			For nI := 1 To nN
+				If aTk[nI][TK_KMAX] == "fr"
+					nFrS += aTk[nI][TK_VMAX]
+				Else
+					nFlex -= aTk[nI][TK_SIZE]
+				EndIf
+			Next nI
+			lAgain := .T.
+			While lAgain
+				lAgain := .F.
+				nHyp := nFlex / Max(nFrS, 1)
+				For nI := 1 To nN
+					aT := aTk[nI]
+					If aT[TK_KMAX] == "fr" .And. aT[TK_LIM] < 0
+						If (aT[TK_VMAX] * nHyp) < aT[TK_BASE]
+							aT[TK_LIM]  := 0
+							aT[TK_SIZE] := aT[TK_BASE]
+							nFlex -= aT[TK_BASE]
+							nFrS  -= aT[TK_VMAX]
+							lAgain := .T.
+						EndIf
+					EndIf
+				Next nI
+			EndDo
+			nHyp := nFlex / Max(nFrS, 1)
+			For nI := 1 To nN
+				aT := aTk[nI]
+				If aT[TK_KMAX] == "fr" .And. aT[TK_LIM] < 0
+					aT[TK_SIZE] := Max(aT[TK_VMAX] * nHyp, aT[TK_BASE])
+				EndIf
+			Next nI
+		ElseIf lStretchAuto .And. nFree > 0.001
+			For nI := 1 To nN
+				If aTk[nI][TK_KMAX] == "auto"
+					nAu++
+				EndIf
+			Next nI
+			If nAu > 0
+				For nI := 1 To nN
+					If aTk[nI][TK_KMAX] == "auto"
+						aTk[nI][TK_SIZE] += nFree / nAu
+					EndIf
+				Next nI
+			EndIf
+		EndIf
+	EndIf
+	For nI := 1 To nN
+		nTot += aTk[nI][TK_SIZE]
+	Next nI
+	nTot += nGap * Max(nN - 1, 0)
+
+Return nTot
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} GPlan
+Plano do grid: itens (com posicao e extensao) e trilhas de colunas e linhas ainda sem tamanho.
+Devolve {itens, colunas, linhas, nColExp, nLinExp}.
+/*/
+Method GPlan( aNo, nCw, nHin ) Class Flow
+
+	Local oL    := ::oL
+	Local oCs   := aNo[ND_CS]
+	Local aCx   := {oCs["font-size"], oL:nRt, oL:nVw, oL:nVh}
+	Local nCg   := oCs["column-gap"]
+	Local nRg   := oCs["row-gap"]
+	Local aCols := JcHtmFxTl(oCs["grid-template-columns"], nCw, nCg, aCx, oL:oU)
+	Local aRows := JcHtmFxTl(oCs["grid-template-rows"], nHin, nRg, aCx, oL:oU)
+	Local aDim  := {0, 0}
+	Local oAr   := JcHtmFxAr(oCs["grid-template-areas"], aDim)
+	Local nEc   := Max(Len(aCols), aDim[2])
+	Local nEr   := Max(Len(aRows), aDim[1])
+	Local aKid  := aNo[ND_KID]
+	Local aItems := {}
+	Local aIt   := {}
+	Local aOcc  := {}
+	Local aCa   := {}
+	Local aRa   := {}
+	Local aBx   := {}
+	Local cAr   := ""
+	Local nI    := 0
+	Local nJ    := 0
+	Local nCols := Max(nEc, 1)
+	Local nC    := 0
+	Local nCr   := 1
+	Local nCc   := 1
+	Local lDense := ("dense" $ oCs["grid-auto-flow"])
+	Local aAuC  := JcHtmFxTs(oCs["grid-auto-columns"])
+	Local aAuR  := JcHtmFxTs(oCs["grid-auto-rows"])
+	Local aTk   := {}
+	Local nPh   := 0
+	Local cPs   := ""
+	Local lOk   := .F.
+	Local aSx   := {}
+
+	::Anon(aNo)
+	For nI := 1 To Len(aKid)
+		If aKid[nI][ND_TAG] == ""
+			Loop
+		EndIf
+		If aKid[nI][ND_CS]["display"] == "none"
+			Loop
+		EndIf
+		cPs := aKid[nI][ND_CS]["position"]
+		If cPs == "absolute" .Or. cPs == "fixed"
+			Loop
+		EndIf
+		aIt := Array(GI_SIZE)
+		aIt[GI_NO]  := aKid[nI]
+		aIt[GI_CS]  := aKid[nI][ND_CS]
+		aIt[GI_R]   := 0
+		aIt[GI_C]   := 0
+		aIt[GI_RS]  := 1
+		aIt[GI_CSP] := 1
+		aIt[GI_MIN] := 0
+		aIt[GI_MAX] := 0
+		aIt[GI_RES] := {}
+		aIt[GI_BW]  := 0
+		aIt[GI_BH]  := 0
+		aIt[GI_AX]  := 0
+		aIt[GI_AY]  := 0
+		cAr := aKid[nI][ND_CS]["grid-area"]
+		If .Not. (cAr == "auto") .And. oAr:hasProperty(cAr)
+			aBx := oAr[cAr]
+			aIt[GI_R]   := aBx[1]
+			aIt[GI_C]   := aBx[2]
+			aIt[GI_RS]  := (aBx[3] - aBx[1]) + 1
+			aIt[GI_CSP] := (aBx[4] - aBx[2]) + 1
+		Else
+			aCa := JcHtmFxAx(JcHtmFxLn(aKid[nI][ND_CS]["grid-column-start"]), JcHtmFxLn(aKid[nI][ND_CS]["grid-column-end"]), nEc)
+			aRa := JcHtmFxAx(JcHtmFxLn(aKid[nI][ND_CS]["grid-row-start"]), JcHtmFxLn(aKid[nI][ND_CS]["grid-row-end"]), nEr)
+			aIt[GI_C]   := aCa[1]
+			aIt[GI_CSP] := aCa[2]
+			aIt[GI_R]   := aRa[1]
+			aIt[GI_RS]  := aRa[2]
+		EndIf
+		nCols := Max(nCols, aIt[GI_CSP])
+		If aIt[GI_C] > 0
+			nCols := Max(nCols, aIt[GI_C] + aIt[GI_CSP] - 1)
+		EndIf
+		AAdd(aItems, aIt)
+	Next nI
+
+	// 1) itens com linha e coluna definidas
+	For nI := 1 To Len(aItems)
+		aIt := aItems[nI]
+		If aIt[GI_R] > 0 .And. aIt[GI_C] > 0
+			JcHtmFxFr(aOcc, aIt[GI_R], aIt[GI_C], aIt[GI_RS], aIt[GI_CSP], nCols, .T.)
+		EndIf
+	Next nI
+	// 2) itens com linha definida e coluna automatica
+	For nI := 1 To Len(aItems)
+		aIt := aItems[nI]
+		If aIt[GI_R] > 0 .And. aIt[GI_C] == 0
+			nC := 1
+			lOk := .F.
+			While .Not. lOk
+				If JcHtmFxFr(aOcc, aIt[GI_R], nC, aIt[GI_RS], aIt[GI_CSP], nCols, .F.)
+					lOk := .T.
+				Else
+					nC++
+					If (nC + aIt[GI_CSP] - 1) > nCols
+						nCols := nC + aIt[GI_CSP] - 1
+					EndIf
+				EndIf
+			EndDo
+			aIt[GI_C] := nC
+			JcHtmFxFr(aOcc, aIt[GI_R], aIt[GI_C], aIt[GI_RS], aIt[GI_CSP], nCols, .T.)
+		EndIf
+	Next nI
+	// 3) o resto, com cursor de colocacao automatica
+	nCr := 1
+	nCc := 1
+	For nI := 1 To Len(aItems)
+		aIt := aItems[nI]
+		If aIt[GI_R] == 0
+			If lDense
+				nCr := 1
+				nCc := 1
+			EndIf
+			If aIt[GI_C] > 0
+				If aIt[GI_C] < nCc
+					nCr++
+				EndIf
+				nCc := aIt[GI_C]
+				lOk := .F.
+				While .Not. lOk
+					If JcHtmFxFr(aOcc, nCr, nCc, aIt[GI_RS], aIt[GI_CSP], nCols, .F.)
+						lOk := .T.
+					Else
+						nCr++
+					EndIf
+				EndDo
+			Else
+				lOk := .F.
+				While .Not. lOk
+					If (nCc + aIt[GI_CSP] - 1) > nCols
+						nCc := 1
+						nCr++
+					EndIf
+					If JcHtmFxFr(aOcc, nCr, nCc, aIt[GI_RS], aIt[GI_CSP], nCols, .F.)
+						lOk := .T.
+					Else
+						nCc++
+					EndIf
+				EndDo
+			EndIf
+			aIt[GI_R] := nCr
+			aIt[GI_C] := nCc
+			JcHtmFxFr(aOcc, aIt[GI_R], aIt[GI_C], aIt[GI_RS], aIt[GI_CSP], nCols, .T.)
+			nCc += aIt[GI_CSP]
+		EndIf
+	Next nI
+
+	// trilhas implicitas
+	nPh := 0
+	For nI := 1 To Len(aItems)
+		nPh := Max(nPh, aItems[nI][GI_R] + aItems[nI][GI_RS] - 1)
+	Next nI
+	nPh := Max(nPh, nEr)
+	While Len(aCols) < nCols
+		nJ := Len(aCols) - nEc
+		If Len(aAuC) > 0
+			aSx := JcHtmFxTk(aAuC[(nJ % Len(aAuC)) + 1], nCw, aCx, oL:oU)
+		Else
+			aSx := {"auto", 0, "auto", 0}
+		EndIf
+		AAdd(aCols, {aSx[1], aSx[2], aSx[3], aSx[4], 0, 0, 0, 0, 0})
+	EndDo
+	While Len(aRows) < nPh
+		nJ := Len(aRows) - nEr
+		If Len(aAuR) > 0
+			aSx := JcHtmFxTk(aAuR[(nJ % Len(aAuR)) + 1], nHin, aCx, oL:oU)
+		Else
+			aSx := {"auto", 0, "auto", 0}
+		EndIf
+		AAdd(aRows, {aSx[1], aSx[2], aSx[3], aSx[4], 0, 0, 0, 0, 0})
+	EndDo
+	aTk := {aItems, aCols, aRows, nEc, nEr}
+
+Return aTk
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Grid
+Layout do conteudo de um conteiner grid. Devolve a altura do conteudo.
+/*/
+Method Grid( aNo, nCx, nCy, nCw, nHin ) Class Flow
+
+	Local lAcima  := .F.
+	Local lAbaixo := .F.
+	Local oL    := ::oL
+	Local oCs   := aNo[ND_CS]
+	Local nCg   := oCs["column-gap"]
+	Local nRg   := oCs["row-gap"]
+	Local aPl   := ::GPlan(aNo, nCw, nHin)
+	Local aItems := aPl[1]
+	Local aCols := aPl[2]
+	Local aRows := aPl[3]
+	Local aIt   := {}
+	Local aM    := {}
+	Local aE    := {}
+	Local aMm   := {}
+	Local aR    := {}
+	Local nI    := 0
+	Local nJ    := 0
+	Local nPad  := 0
+	Local nMg   := 0
+	Local nTotC := 0
+	Local nTotR := 0
+	Local aXc   := {}
+	Local aYr   := {}
+	Local nAcc  := 0
+	Local nAw   := 0
+	Local nBw   := 0
+	Local xW    := Nil
+	Local cJs   := ""
+	Local cAl   := ""
+	Local nAh   := 0
+	Local nX    := 0
+	Local nY    := 0
+	Local aJc   := {}
+	Local aAc   := {}
+	Local nOx   := 0
+	Local nOy   := 0
+	Local nTgt  := 0
+	Local nHs   := 0
+	Local lMm   := .F.
+	Local lStr  := .F.
+
+	If Len(aItems) == 0
+		Return 0
+	EndIf
+	// colunas: contribuicao dos itens (largura minima e maxima de conteudo). Trilhas so em px ou fr (minmax(0, Nfr)) nunca
+	// leem a contribuicao do conteudo: ai a medicao recursiva e dispensada
+	lMm := .F.
+	For nI := 1 To Len(aCols)
+		If .Not. (aCols[nI][TK_KMIN] == "px") .Or. .Not. (aCols[nI][TK_KMAX] == "px" .Or. aCols[nI][TK_KMAX] == "fr")
+			lMm := .T.
+		EndIf
+	Next nI
+	For nI := 1 To Len(aItems)
+		aIt := aItems[nI]
+		aIt[GI_M]   := oL:Marg(aIt[GI_CS], nCw)
+		aIt[GI_E]   := oL:Edges(aIt[GI_CS], nCw)
+		If lMm
+			aMm := oL:MMb(aIt[GI_NO])
+			aIt[GI_MIN] := aMm[1]
+			aIt[GI_MAX] := aMm[2]
+		Else
+			aIt[GI_MIN] := 0
+			aIt[GI_MAX] := 0
+		EndIf
+	Next nI
+	JcHtmFxCt(aCols, aItems, .T., nCg)
+	cJs := oCs["justify-content"]
+	nTotC := JcHtmFxSz(aCols, nCw, nCg, 0, (cJs == "normal" .Or. cJs == "stretch"))
+
+	// posicao x de cada coluna
+	aXc := Array(Len(aCols))
+	aJc := JcHtmFxJs(cJs, nCw - nTotC, Len(aCols), .F.)
+	If cJs == "normal" .Or. cJs == "stretch"
+		aJc := {0, 0}
+	EndIf
+	nAcc := aJc[1]
+	For nI := 1 To Len(aCols)
+		aXc[nI] := nAcc
+		nAcc += aCols[nI][TK_SIZE] + nCg + aJc[2]
+	Next nI
+
+	// layout de cada item na largura da sua area
+	For nI := 1 To Len(aItems)
+		aIt  := aItems[nI]
+		aM   := aIt[GI_M]
+		aE   := aIt[GI_E]
+		nPad := aE[ED_PL] + aE[ED_PR] + aE[ED_BL] + aE[ED_BR]
+		nMg  := aM[2] + aM[4]
+		nAw  := 0
+		For nJ := aIt[GI_C] To aIt[GI_C] + aIt[GI_CSP] - 1
+			nAw += aCols[nJ][TK_SIZE]
+		Next nJ
+		nAw += nCg * (aIt[GI_CSP] - 1)
+		aIt[GI_AX] := nAw
+		cAl := aIt[GI_CS]["justify-self"]
+		If cAl == "auto"
+			cAl := oCs["justify-items"]
+		EndIf
+		xW := aIt[GI_CS]["width"]
+		If JcHtmFxPc(xW)
+			nBw := oL:oU:Res(xW, nAw)
+			If .Not. (aIt[GI_CS]["box-sizing"] == "border-box")
+				nBw += nPad
+			EndIf
+		ElseIf (cAl == "normal" .Or. cAl == "stretch" .Or. cAl == "auto") .And. .Not. (aM[5] .Or. aM[6])
+			nBw := nAw - nMg
+		Else
+			aMm := oL:MMb(aIt[GI_NO])
+			nBw := Min(aMm[2] - nMg, Max(aMm[1] - nMg, nAw - nMg))
+		EndIf
+		nBw := Max(nBw, nPad)
+		aR  := ::LItem(aIt[GI_NO], nBw, -1, nAw)
+		aIt[GI_RES] := aR
+		aIt[GI_BW]  := nBw
+		aIt[GI_BH]  := aR[1]
+		aIt[GI_MIN] := aR[1] + aM[1] + aM[3]
+		aIt[GI_MAX] := aR[1] + aM[1] + aM[3]
+	Next nI
+
+	// linhas: contribuicao (altura dos itens) e tamanho
+	JcHtmFxCt(aRows, aItems, .F., nRg)
+	nTotR := JcHtmFxSz(aRows, nHin, nRg, 0, (nHin >= 0 .And. (oCs["align-content"] == "normal" .Or. oCs["align-content"] == "stretch")))
+	aYr := Array(Len(aRows))
+	aAc := JcHtmFxJs(oCs["align-content"], Max(nHin, nTotR) - nTotR, Len(aRows), .F.)
+	If nHin < 0 .Or. oCs["align-content"] == "normal" .Or. oCs["align-content"] == "stretch"
+		aAc := {0, 0}
+	EndIf
+	nAcc := aAc[1]
+	For nI := 1 To Len(aRows)
+		aYr[nI] := nAcc
+		nAcc += aRows[nI][TK_SIZE] + nRg + aAc[2]
+	Next nI
+
+	// posicionar
+	For nI := 1 To Len(aItems)
+		aIt := aItems[nI]
+		aM  := aIt[GI_M]
+		aR  := aIt[GI_RES]
+		nAh := 0
+		For nJ := aIt[GI_R] To aIt[GI_R] + aIt[GI_RS] - 1
+			nAh += aRows[nJ][TK_SIZE]
+		Next nJ
+		nAh += nRg * (aIt[GI_RS] - 1)
+		nAw := aIt[GI_AX]
+		// horizontal
+		cAl := aIt[GI_CS]["justify-self"]
+		If cAl == "auto"
+			cAl := oCs["justify-items"]
+		EndIf
+		nOx := aM[4]
+		If aM[5] .And. aM[6]
+			nOx := ((nAw - aIt[GI_BW]) / 2)
+		ElseIf aM[5]
+			nOx := nAw - aM[2] - aIt[GI_BW]
+		ElseIf cAl == "center"
+			nOx := ((nAw - (aIt[GI_BW] + aM[2] + aM[4])) / 2) + aM[4]
+		ElseIf cAl == "end" .Or. cAl == "flex-end" .Or. cAl == "right" .Or. cAl == "self-end"
+			nOx := nAw - aM[2] - aIt[GI_BW]
+		EndIf
+		// vertical
+		cAl := aIt[GI_CS]["align-self"]
+		If cAl == "auto"
+			cAl := oCs["align-items"]
+		EndIf
+		nOy := aM[1]
+		lStr := .F.
+		If cAl == "normal" .Or. cAl == "stretch"
+			lStr := .Not. JcHtmFxPc(aIt[GI_CS]["height"])
+		EndIf
+		nTgt := nAh - aM[1] - aM[3]
+		// margem "auto" em cima ou embaixo vence o alinhamento (logo centralizado na celula)
+		lAcima  := (ValType(aIt[GI_CS]["margin-top"]) == "C" .And. aIt[GI_CS]["margin-top"] == "auto")
+		lAbaixo := (ValType(aIt[GI_CS]["margin-bottom"]) == "C" .And. aIt[GI_CS]["margin-bottom"] == "auto")
+		If lAcima .Or. lAbaixo
+			If lAcima .And. lAbaixo
+				nOy := (nAh - aR[1]) / 2
+			ElseIf lAcima
+				nOy := nAh - aM[3] - aR[1]
+			EndIf
+		ElseIf lStr
+			If nTgt > aR[1]
+				::Stretch(aR, nTgt - aR[1])
+			EndIf
+		ElseIf cAl == "center"
+			nOy := ((nAh - (aR[1] + aM[1] + aM[3])) / 2) + aM[1]
+		ElseIf cAl == "end" .Or. cAl == "flex-end" .Or. cAl == "self-end"
+			nOy := nAh - aM[3] - aR[1]
+		EndIf
+		nX := nCx + aXc[aIt[GI_C]] + nOx
+		nY := nCy + aYr[aIt[GI_R]] + nOy
+		If aR[3] >= aR[2]
+			oL:ShiftOps(aR[2], aR[3], nX, nY)
+		EndIf
+		If aIt[GI_CS]["position"] == "relative" .Or. aIt[GI_CS]["position"] == "sticky"
+			oL:PosRel(aIt[GI_CS], aR[2], aR[3], nAw)
+		EndIf
+		nHs := Max(nHs, aYr[aIt[GI_R]] + nAh)
+	Next nI
+
+
+Return Max(nTotR, nHs)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} MMGrid
+Minimo e maximo (largura) do conteiner grid: soma das trilhas de coluna em modo minimo e maximo de conteudo.
+/*/
+Method MMGrid( aNo ) Class Flow
+
+	Local oL    := ::oL
+	Local oCs   := aNo[ND_CS]
+	Local nCg   := oCs["column-gap"]
+	Local aPl   := ::GPlan(aNo, -1, -1)
+	Local aItems := aPl[1]
+	Local aCols := aPl[2]
+	Local aIt   := {}
+	Local aMm   := {}
+	Local nI    := 0
+	Local nMn   := 0
+	Local nMx   := 0
+
+	If Len(aItems) == 0
+		Return {0, 0}
+	EndIf
+	For nI := 1 To Len(aItems)
+		aIt := aItems[nI]
+		aMm := oL:MMb(aIt[GI_NO])
+		aIt[GI_MIN] := aMm[1]
+		aIt[GI_MAX] := aMm[2]
+	Next nI
+	JcHtmFxCt(aCols, aItems, .T., nCg)
+	nMn := JcHtmFxSz(aCols, -1, nCg, 1, .F.)
+	nMx := JcHtmFxSz(aCols, -1, nCg, 2, .F.)
+
+Return {nMn, nMx}

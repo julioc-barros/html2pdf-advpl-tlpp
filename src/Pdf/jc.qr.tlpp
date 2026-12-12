@@ -1,0 +1,674 @@
+/*
+	Html2PDF (ADVPL/TLPP) - conversor de HTML e CSS para PDF 100% em ADVPL/TLPP, sem navegador.
+	Copyright (c) 2026 Julio | juliocbarros339@gmail.com
+	Licenca: MIT com Commons Clause (veja o arquivo LICENSE): uso livre, proibido vender.
+*/
+#include "tlpp-core.th"
+#include "TOTVS.CH"
+
+namespace jc.h2p
+
+/*
+	QRENC (jc.h2p): codificador de QR Code em ADVPL puro (ISO/IEC 18004), modo byte (UTF-8), correcao de erro M,
+	versoes 1 a 20 (ate 666 bytes). Escolhe a menor versao que cabe e a melhor mascara (regras de penalidade 1 a 4).
+	Validado contra o OpenCV: todas as versoes 1 a 18 testadas decodificam (19 e 20 seguem a mesma tabela, ainda sem teste dedicado).
+*/
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} QrEnc
+Gera a matriz de modulos de um QR Code. Encode devolve um vetor de linhas, cada linha um vetor de 0/1.
+@author Julio | juliocbarros339@gmail.com
+@since 26/11/2026
+/*/
+Class QrEnc
+
+	Public Data nVer  As Numeric
+	Public Data nMask As Numeric
+
+	Public Method New() Constructor
+	Public Method Encode( cTxt ) As Array
+
+EndClass
+
+Method New() Class QrEnc
+
+	::nVer  := 0
+	::nMask := 0
+
+Return Self
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmQrXr
+OU exclusivo bit a bit de dois inteiros nao negativos (ate 2^30).
+/*/
+Static Function JcHtmQrXr(nA, nB)
+
+	Local nR := 0
+	Local nP := 1
+	Local nX := nA
+	Local nY := nB
+
+	While nX > 0 .Or. nY > 0
+		If Mod(nX, 2) <> Mod(nY, 2)
+			nR += nP
+		EndIf
+		nX := Int(nX / 2)
+		nY := Int(nY / 2)
+		nP *= 2
+	EndDo
+
+Return nR
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmQrGf
+Tabelas do corpo de Galois GF(256), polinomio 0x11D: {exp (1 a 512), log (1 a 256)}.
+/*/
+Static Function JcHtmQrGf()
+
+	Local aExp := Array(512)
+	Local aLog := Array(256)
+	Local nX   := 1
+	Local nI   := 0
+
+	AFill(aLog, 0)
+	For nI := 0 To 254
+		aExp[nI + 1] := nX
+		aLog[nX + 1] := nI
+		nX := nX * 2
+		If nX >= 256
+			nX := JcHtmQrXr(nX, 285)
+		EndIf
+	Next nI
+	For nI := 255 To 511
+		aExp[nI + 1] := aExp[nI - 254]
+	Next nI
+
+Return {aExp, aLog}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmQrRs
+Bytes de correcao (Reed-Solomon) de um bloco de dados com nEc bytes de correcao.
+/*/
+Static Function JcHtmQrRs(aDados, nEc, aGf)
+
+	Local aExp := aGf[1]
+	Local aLog := aGf[2]
+	Local aG   := {1}
+	Local aNg  := {}
+	Local aRes := Array(nEc)
+	Local nI   := 0
+	Local nJ   := 0
+	Local nF   := 0
+	Local nC   := 0
+
+	For nI := 0 To nEc - 1
+		aNg := Array(Len(aG) + 1)
+		AFill(aNg, 0)
+		For nJ := 1 To Len(aG)
+			nC := aG[nJ]
+			aNg[nJ] := JcHtmQrXr(aNg[nJ], nC)
+			If nC > 0
+				aNg[nJ + 1] := JcHtmQrXr(aNg[nJ + 1], aExp[aLog[nC + 1] + nI + 1])
+			EndIf
+		Next nJ
+		aG := aNg
+	Next nI
+	AFill(aRes, 0)
+	For nI := 1 To Len(aDados)
+		nF := JcHtmQrXr(aDados[nI], aRes[1])
+		For nJ := 1 To nEc - 1
+			aRes[nJ] := aRes[nJ + 1]
+		Next nJ
+		aRes[nEc] := 0
+		If nF > 0
+			For nJ := 1 To nEc
+				nC := aG[nJ + 1]
+				If nC > 0
+					aRes[nJ] := JcHtmQrXr(aRes[nJ], aExp[aLog[nC + 1] + aLog[nF + 1] + 1])
+				EndIf
+			Next nJ
+		EndIf
+	Next nI
+
+Return aRes
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmQrBy
+Bytes do texto (UTF-8 se houver caractere acima de 127).
+/*/
+Static Function JcHtmQrBy(cTxt)
+
+	Local cT   := cTxt
+	Local aOut := {}
+	Local lAlto := .F.
+	Local nI   := 0
+
+	For nI := 1 To Len(cT)
+		If Asc(SubStr(cT, nI, 1)) > 127
+			lAlto := .T.
+			Exit
+		EndIf
+	Next nI
+	If lAlto
+		cT := EncodeUTF8(cT)
+	EndIf
+	For nI := 1 To Len(cT)
+		AAdd(aOut, Asc(SubStr(cT, nI, 1)))
+	Next nI
+
+Return aOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmQrFb
+Bits de formato (15 bits, correcao M) para a mascara nM.
+/*/
+Static Function JcHtmQrFb(nM)
+
+	Local nD   := nM
+	Local nRem := nD * 1024
+	Local nI   := 0
+
+	For nI := 14 To 10 Step -1
+		If Mod(Int(nRem / (2 ^ nI)), 2) == 1
+			nRem := JcHtmQrXr(nRem, 1335 * (2 ^ (nI - 10)))
+		EndIf
+	Next nI
+
+Return JcHtmQrXr((nD * 1024) + nRem, 21522)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmQrVb
+Bits de versao (18 bits) para versoes 7 ou mais.
+/*/
+Static Function JcHtmQrVb(nV)
+
+	Local nRem := nV * 4096
+	Local nI   := 0
+
+	For nI := 17 To 12 Step -1
+		If Mod(Int(nRem / (2 ^ nI)), 2) == 1
+			nRem := JcHtmQrXr(nRem, 7973 * (2 ^ (nI - 12)))
+		EndIf
+	Next nI
+
+Return (nV * 4096) + nRem
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmQrMk
+O modulo (r, c) (base 0) e invertido pela mascara nM?
+/*/
+Static Function JcHtmQrMk(nM, nR, nC)
+
+	Do Case
+	Case nM == 0
+		Return (Mod(nR + nC, 2) == 0)
+	Case nM == 1
+		Return (Mod(nR, 2) == 0)
+	Case nM == 2
+		Return (Mod(nC, 3) == 0)
+	Case nM == 3
+		Return (Mod(nR + nC, 3) == 0)
+	Case nM == 4
+		Return (Mod(Int(nR / 2) + Int(nC / 3), 2) == 0)
+	Case nM == 5
+		Return ((Mod(nR * nC, 2) + Mod(nR * nC, 3)) == 0)
+	Case nM == 6
+		Return (Mod(Mod(nR * nC, 2) + Mod(nR * nC, 3), 2) == 0)
+	EndCase
+
+Return (Mod(Mod(nR + nC, 2) + Mod(nR * nC, 3), 2) == 0)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmQrPn
+Penalidade total (regras 1 a 4) de uma matriz n x n.
+/*/
+Static Function JcHtmQrPn(aT, nN)
+
+	Local nP    := 0
+	Local nR    := 0
+	Local nC    := 0
+	Local nRun  := 0
+	Local nDir  := 0
+	Local nDark := 0
+	Local cLin  := ""
+	Local nV    := 0
+	Local nPrev := 0
+	Local nI    := 0
+
+	For nDir := 1 To 2
+		For nR := 1 To nN
+			nRun := 1
+			cLin := ""
+			For nC := 1 To nN
+				If nDir == 1
+					nV := aT[nR][nC]
+				Else
+					nV := aT[nC][nR]
+				EndIf
+				If nV == 1
+					cLin += "1"
+				Else
+					cLin += "0"
+				EndIf
+				If nC > 1
+					If nV == nPrev
+						nRun++
+					Else
+						If nRun >= 5
+							nP += 3 + nRun - 5
+						EndIf
+						nRun := 1
+					EndIf
+				EndIf
+				nPrev := nV
+			Next nC
+			If nRun >= 5
+				nP += 3 + nRun - 5
+			EndIf
+			// padrao parecido com o localizador, nos dois sentidos (as ocorrencias podem se sobrepor)
+			nI := At("10111010000", cLin)
+			While nI > 0
+				nP += 40
+				nI := At("10111010000", cLin, nI + 1)
+			EndDo
+			nI := At("00001011101", cLin)
+			While nI > 0
+				nP += 40
+				nI := At("00001011101", cLin, nI + 1)
+			EndDo
+		Next nR
+	Next nDir
+	For nR := 1 To nN - 1
+		For nC := 1 To nN - 1
+			If aT[nR][nC] == aT[nR][nC + 1] .And. aT[nR][nC] == aT[nR + 1][nC] .And. aT[nR][nC] == aT[nR + 1][nC + 1]
+				nP += 3
+			EndIf
+		Next nC
+	Next nR
+	For nR := 1 To nN
+		For nC := 1 To nN
+			nDark += aT[nR][nC]
+		Next nC
+	Next nR
+	nP += Int(Abs(Int((nDark * 100) / (nN * nN)) - 50) / 5) * 10
+
+Return nP
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Encode
+Matriz do QR Code para o texto (vetor de nN linhas de nN colunas 0/1) ou Nil se o texto for grande demais.
+/*/
+Method Encode( cTxt ) Class QrEnc
+
+	Local aEcn  := {10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26}
+	Local aG1B  := {1, 1, 1, 2, 2, 4, 4, 2, 3, 4, 1, 6, 8, 4, 5, 7, 10, 9, 3, 3}
+	Local aG1D  := {16, 28, 44, 32, 43, 27, 31, 38, 36, 43, 50, 36, 37, 40, 41, 45, 46, 43, 44, 41}
+	Local aG2B  := {0, 0, 0, 0, 0, 0, 0, 2, 2, 1, 4, 2, 1, 5, 5, 3, 1, 4, 11, 13}
+	Local aG2D  := {0, 0, 0, 0, 0, 0, 0, 39, 37, 44, 51, 37, 38, 41, 42, 46, 47, 44, 45, 42}
+	Local aAl   := {{}, {6, 18}, {6, 22}, {6, 26}, {6, 30}, {6, 34}, {6, 22, 38}, {6, 24, 42}, {6, 26, 46}, {6, 28, 50}, {6, 30, 54}, {6, 32, 58}, {6, 34, 62}, {6, 26, 46, 66}, {6, 26, 48, 70}, {6, 26, 50, 74}, {6, 30, 54, 78}, {6, 30, 56, 82}, {6, 30, 58, 86}, {6, 34, 62, 90}}
+	Local aBy   := JcHtmQrBy(cTxt)
+	Local nVer  := 0
+	Local nCap  := 0
+	Local nI    := 0
+	Local nJ    := 0
+	Local nK    := 0
+	Local nBits := 0
+	Local cBs   := ""
+	Local aCw   := {}
+	Local aBlk  := {}
+	Local aEcs  := {}
+	Local aOut  := {}
+	Local aGf   := JcHtmQrGf()
+	Local nPos  := 0
+	Local nEcn  := 0
+	Local nN    := 0
+	Local aM    := {}
+	Local aFn   := {}
+	Local aDt   := {}
+	Local aBt   := {}
+	Local aT    := {}
+	Local nBest := 999999
+	Local aBest := {}
+	Local nBm   := 0
+	Local nP    := 0
+	Local nCol  := 0
+	Local lUp   := .T.
+	Local nRow  := 0
+	Local nCc   := 0
+	Local nR    := 0
+	Local nC    := 0
+	Local nV    := 0
+	Local nFmt  := 0
+	Local nBit  := 0
+	Local nMsk  := 0
+	Local aPo   := {}
+	Local nPr   := 0
+	Local nPc   := 0
+	Local nDr   := 0
+	Local nDc   := 0
+	Local nVi   := 0
+	Local nBi   := 0
+	Local aPat  := Array(12)
+	Local aLp   := Nil
+	Local nCm   := 0
+
+	For nI := 1 To 20
+		nCap := (aG1B[nI] * aG1D[nI]) + (aG2B[nI] * aG2D[nI])
+		nBits := 4 + IIf2(nI < 10, 8, 16) + (8 * Len(aBy))
+		If nBits <= (nCap * 8)
+			nVer := nI
+			Exit
+		EndIf
+	Next nI
+	If nVer == 0
+		Return Nil
+	EndIf
+	nEcn := aEcn[nVer]
+	nCap := (aG1B[nVer] * aG1D[nVer]) + (aG2B[nVer] * aG2D[nVer])
+
+	// fluxo de bits: modo byte, contagem, dados, terminador, preenchimento
+	cBs := "0100" + JcHtmQrBn(Len(aBy), IIf2(nVer < 10, 8, 16))
+	For nI := 1 To Len(aBy)
+		cBs += JcHtmQrBn(aBy[nI], 8)
+	Next nI
+	cBs += Replicate("0", Min(4, (nCap * 8) - Len(cBs)))
+	While Mod(Len(cBs), 8) <> 0
+		cBs += "0"
+	EndDo
+	For nI := 1 To Len(cBs) Step 8
+		AAdd(aCw, JcHtmQrBv(SubStr(cBs, nI, 8)))
+	Next nI
+	nK := 0
+	While Len(aCw) < nCap
+		If Mod(nK, 2) == 0
+			AAdd(aCw, 236)
+		Else
+			AAdd(aCw, 17)
+		EndIf
+		nK++
+	EndDo
+
+	// blocos e correcao
+	nPos := 1
+	For nI := 1 To aG1B[nVer]
+		AAdd(aBlk, JcHtmQrSl(aCw, nPos, aG1D[nVer]))
+		nPos += aG1D[nVer]
+	Next nI
+	For nI := 1 To aG2B[nVer]
+		AAdd(aBlk, JcHtmQrSl(aCw, nPos, aG2D[nVer]))
+		nPos += aG2D[nVer]
+	Next nI
+	For nI := 1 To Len(aBlk)
+		AAdd(aEcs, JcHtmQrRs(aBlk[nI], nEcn, aGf))
+	Next nI
+	nK := Max(aG1D[nVer], aG2D[nVer])
+	For nI := 1 To nK
+		For nJ := 1 To Len(aBlk)
+			If nI <= Len(aBlk[nJ])
+				AAdd(aOut, aBlk[nJ][nI])
+			EndIf
+		Next nJ
+	Next nI
+	For nI := 1 To nEcn
+		For nJ := 1 To Len(aEcs)
+			AAdd(aOut, aEcs[nJ][nI])
+		Next nJ
+	Next nI
+
+	// matriz e modulos de funcao (aM: -1 = livre, 0/1 = fixo)
+	nN := 17 + (4 * nVer)
+	aM := Array(nN)
+	aFn := Array(nN)
+	For nI := 1 To nN
+		aM[nI] := Array(nN)
+		aFn[nI] := Array(nN)
+		AFill(aM[nI], -1)
+		AFill(aFn[nI], .F.)
+	Next nI
+	JcHtmQrFd(aM, nN, 0, 0)
+	JcHtmQrFd(aM, nN, 0, nN - 7)
+	JcHtmQrFd(aM, nN, nN - 7, 0)
+	For nI := 8 To nN - 9
+		If Mod(nI, 2) == 0
+			nV := 1
+		Else
+			nV := 0
+		EndIf
+		aM[7][nI + 1] := nV
+		aM[nI + 1][7] := nV
+	Next nI
+	aPo := aAl[nVer]
+	For nI := 1 To Len(aPo)
+		For nJ := 1 To Len(aPo)
+			nPr := aPo[nI]
+			nPc := aPo[nJ]
+			If .Not. ((nPr < 9 .And. nPc < 9) .Or. (nPr < 9 .And. nPc >= nN - 8) .Or. (nPr >= nN - 8 .And. nPc < 9))
+				For nDr := -2 To 2
+					For nDc := -2 To 2
+						If Max(Abs(nDr), Abs(nDc)) <> 1
+							aM[nPr + nDr + 1][nPc + nDc + 1] := 1
+						Else
+							aM[nPr + nDr + 1][nPc + nDc + 1] := 0
+						EndIf
+					Next nDc
+				Next nDr
+			EndIf
+		Next nJ
+	Next nI
+	aM[nN - 7][9] := 1
+	For nR := 1 To nN
+		For nC := 1 To nN
+			aFn[nR][nC] := (aM[nR][nC] >= 0)
+		Next nC
+	Next nR
+	For nI := 1 To 9
+		aFn[9][nI] := .T.
+		aFn[nI][9] := .T.
+	Next nI
+	For nI := 1 To 8
+		aFn[9][nN + 1 - nI] := .T.
+		aFn[nN + 1 - nI][9] := .T.
+	Next nI
+	If nVer >= 7
+		For nI := 0 To 5
+			For nJ := 0 To 2
+				aFn[nI + 1][nN - 11 + nJ + 1] := .T.
+				aFn[nN - 11 + nJ + 1][nI + 1] := .T.
+			Next nJ
+		Next nI
+	EndIf
+
+	// dados em zigue-zague
+	For nI := 1 To Len(aOut)
+		For nJ := 7 To 0 Step -1
+			AAdd(aBt, Mod(Int(aOut[nI] / (2 ^ nJ)), 2))
+		Next nJ
+	Next nI
+	aDt := Array(nN)
+	For nI := 1 To nN
+		aDt[nI] := Array(nN)
+		AFill(aDt[nI], 0)
+	Next nI
+	nBi := 1
+	nCol := nN - 1
+	lUp := .T.
+	While nCol > 0
+		If nCol == 6
+			nCol--
+		EndIf
+		For nI := 0 To nN - 1
+			If lUp
+				nRow := nN - 1 - nI
+			Else
+				nRow := nI
+			EndIf
+			For nCc := 0 To 1
+				nC := nCol - nCc
+				If .Not. aFn[nRow + 1][nC + 1]
+					If nBi <= Len(aBt)
+						aDt[nRow + 1][nC + 1] := aBt[nBi]
+					EndIf
+					nBi++
+				EndIf
+			Next nCc
+		Next nI
+		lUp := .Not. lUp
+		nCol -= 2
+	EndDo
+
+	// escolhe a mascara de menor penalidade
+	For nMsk := 0 To 7
+		// as 8 mascaras se repetem a cada 12 linhas e 12 colunas: calcula o quadro uma vez por mascara
+		For nR := 1 To 12
+			aPat[nR] := Array(12)
+			For nC := 1 To 12
+				aPat[nR][nC] := JcHtmQrMk(nMsk, nR - 1, nC - 1)
+			Next nC
+		Next nR
+		aT := Array(nN)
+		For nR := 1 To nN
+			aT[nR] := Array(nN)
+			aLp := aPat[Mod(nR - 1, 12) + 1]
+			nCm := 0
+			For nC := 1 To nN
+				nCm++
+				If nCm > 12
+					nCm := 1
+				EndIf
+				If aFn[nR][nC]
+					If aM[nR][nC] >= 0
+						aT[nR][nC] := aM[nR][nC]
+					Else
+						aT[nR][nC] := 0
+					EndIf
+				Else
+					nV := aDt[nR][nC]
+					If aLp[nCm]
+						nV := 1 - nV
+					EndIf
+					aT[nR][nC] := nV
+				EndIf
+			Next nC
+		Next nR
+		nFmt := JcHtmQrFb(nMsk)
+		For nI := 0 To 14
+			nBit := Mod(Int(nFmt / (2 ^ nI)), 2)
+			If nI < 6
+				aT[nI + 1][9] := nBit
+			ElseIf nI < 8
+				aT[nI + 2][9] := nBit
+			Else
+				aT[nN - 15 + nI + 1][9] := nBit
+			EndIf
+			If nI < 8
+				aT[9][nN - nI] := nBit
+			ElseIf nI < 9
+				aT[9][16 - nI] := nBit
+			Else
+				aT[9][15 - nI] := nBit
+			EndIf
+		Next nI
+		aT[nN - 7][9] := 1
+		If nVer >= 7
+			nVi := JcHtmQrVb(nVer)
+			For nI := 0 To 17
+				nBit := Mod(Int(nVi / (2 ^ nI)), 2)
+				aT[Int(nI / 3) + 1][nN - 11 + Mod(nI, 3) + 1] := nBit
+				aT[nN - 11 + Mod(nI, 3) + 1][Int(nI / 3) + 1] := nBit
+			Next nI
+		EndIf
+		nP := JcHtmQrPn(aT, nN)
+		If nP < nBest
+			nBest := nP
+			aBest := aT
+			nBm   := nMsk
+		EndIf
+	Next nMsk
+	::nVer  := nVer
+	::nMask := nBm
+
+Return aBest
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} IIf2
+Escolha entre dois numeros (sem IIf, proibido nas regras do projeto).
+/*/
+Static Function IIf2(lCond, nA, nB)
+
+	If lCond
+		Return nA
+	EndIf
+
+Return nB
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmQrBn
+Numero em binario com nLen digitos (texto de 0 e 1).
+/*/
+Static Function JcHtmQrBn(nV, nLen)
+
+	Local cR := ""
+	Local nI := 0
+
+	For nI := nLen - 1 To 0 Step -1
+		cR += Str(Mod(Int(nV / (2 ^ nI)), 2), 1)
+	Next nI
+
+Return cR
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmQrBv
+Valor de um texto binario.
+/*/
+Static Function JcHtmQrBv(cB)
+
+	Local nV := 0
+	Local nI := 0
+
+	For nI := 1 To Len(cB)
+		nV := (nV * 2) + Val(SubStr(cB, nI, 1))
+	Next nI
+
+Return nV
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmQrSl
+Fatia de nLen elementos de aV a partir de nIni.
+/*/
+Static Function JcHtmQrSl(aV, nIni, nLen)
+
+	Local aOut := {}
+	Local nI   := 0
+
+	For nI := nIni To nIni + nLen - 1
+		AAdd(aOut, aV[nI])
+	Next nI
+
+Return aOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmQrFd
+Marca um localizador 7x7 (com separador) com canto superior esquerdo em (nR0, nC0), base 0.
+/*/
+Static Function JcHtmQrFd(aM, nN, nR0, nC0)
+
+	Local nDr := 0
+	Local nDc := 0
+	Local nR  := 0
+	Local nC  := 0
+
+	For nDr := -1 To 7
+		For nDc := -1 To 7
+			nR := nR0 + nDr
+			nC := nC0 + nDc
+			If nR >= 0 .And. nR < nN .And. nC >= 0 .And. nC < nN
+				If nDr >= 0 .And. nDr <= 6 .And. nDc >= 0 .And. nDc <= 6 .And. (nDr == 0 .Or. nDr == 6 .Or. nDc == 0 .Or. nDc == 6 .Or. (nDr >= 2 .And. nDr <= 4 .And. nDc >= 2 .And. nDc <= 4))
+					aM[nR + 1][nC + 1] := 1
+				Else
+					aM[nR + 1][nC + 1] := 0
+				EndIf
+			EndIf
+		Next nDc
+	Next nDr
+
+Return Nil

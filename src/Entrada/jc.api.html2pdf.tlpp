@@ -1,0 +1,93 @@
+/*
+	Html2PDF (ADVPL/TLPP) - conversor de HTML e CSS para PDF 100% em ADVPL/TLPP, sem navegador.
+	Copyright (c) 2026 Julio | juliocbarros339@gmail.com
+	Licenca: MIT com Commons Clause (veja o arquivo LICENSE): uso livre, proibido vender.
+*/
+#include "tlpp-core.th"
+#include "tlpp-rest.th"
+#include "TOTVS.CH"
+#include "jc.h2p.ch"
+
+namespace jc.h2p
+
+/*
+	API DO CONVERSOR HTML -> PDF EM ADVPL (jc.h2p).
+	  - POST /jc/h2p/pdf : corpo = HTML; query cs=cp1252|utf8|auto (padrao utf8; auto = BOM ou meta charset), img=0 (nao baixar imagens http/https), format=json|raw.
+	                            raw devolve o PDF (application/pdf); json devolve {erro, paginas, bytes, pdfBase64, tempos}.
+	Proteja o endpoint como qualquer REST do Protheus (autenticacao do AppServer): ele converte qualquer HTML que receber.
+*/
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} jcHtmPdf
+Converte o HTML do corpo em PDF no servidor (jc.h2p.Conversor) e devolve o PDF em base64. Query: cs=cp1252|utf8.
+@author Julio | juliocbarros339@gmail.com
+@since 26/11/2026
+/*/
+@Post(endpoint="/jc/h2p/pdf", description="Converte HTML em PDF 100% em memoria (Linux/Windows, REST; query cs=cp1252|utf8, format=json|raw)")
+User Function jcHtmPdf()
+
+	Local oRet  := JsonObject():New()
+	Local cHtml := oRest:getBodyRequest()
+	Local oQry  := oRest:getQueryRequest()
+	Local oC    := Nil
+	Local aRet  := {}
+	Local lRaw  := .F.
+	Local cCs   := "utf8"
+	Local nIni  := Seconds()
+	Local oEx   := Nil
+	Local bErr  := ErrorBlock({|oE| Break(oE)})
+
+	Begin Sequence
+		If ValType(oQry) == "J" .And. oQry:hasProperty("format") .And. Lower(cValToChar(oQry["format"])) == "raw"
+			lRaw := .T.
+		EndIf
+		cCs := "utf8"
+		If ValType(oQry) == "J" .And. oQry:hasProperty("cs")
+			cCs := Lower(cValToChar(oQry["cs"]))
+		EndIf
+		oC := Conversor():New()
+		If ValType(oQry) == "J" .And. oQry:hasProperty("img") .And. cValToChar(oQry["img"]) == "0"
+			oC:lImgUrl := .F.
+		EndIf
+		If Len(cHtml) == 0
+			aRet := {"HTML vazio no corpo da requisicao", "", 0}
+		Else
+			cHtml := oC:Decodifica(cHtml, cCs)
+			aRet  := oC:ConverterBytes(cHtml)
+			If Empty(aRet[1]) .And. Len(aRet[2]) == 0
+				aRet[1] := "conversor devolveu PDF vazio"
+			EndIf
+		EndIf
+		oRet["erro"]      := aRet[1]
+		oRet["paginas"]   := aRet[3]
+		oRet["altura"]    := Round(oC:nTotal, 2)
+		oRet["msCascata"] := oC:nMsCss
+		oRet["msLayout"]  := oC:nMsLay
+		oRet["msPdf"]     := oC:nMsPdf
+		oRet["bytes"]     := Len(aRet[2])
+		oRet["escala"]    := oC:nSc
+		oRet["extOp"]     := oC:cExt1
+		oRet["imgUrl"]    := oC:nImgUrl
+		oRet["imgPrep"]   := oC:nImgPrep
+		oRet["imgErro"]   := oC:cImgErr
+		If lRaw .And. Empty(aRet[1]) .And. Len(aRet[2]) > 0
+			oRest:setKeyHeaderResponse("Content-Type", "application/pdf")
+			oRest:setKeyHeaderResponse("Content-Disposition", 'inline; filename="documento.pdf"')
+			oRest:setResponse(aRet[2])
+			ErrorBlock(bErr)
+			Return .T.
+		EndIf
+		If Len(aRet[2]) > 0
+			oRet["pdfBase64"] := Encode64(aRet[2])
+		EndIf
+	Recover Using oEx
+		oRet["erro"]  := oEx:Description
+		oRet["pilha"] := Left(oEx:ErrorStack, 900)
+	End Sequence
+	ErrorBlock(bErr)
+
+	oRet["ms"] := Round((Seconds() - nIni) * 1000, 0)
+	oRest:setResponse(EncodeUTF8(oRet:toJson()))
+
+Return .T.
+

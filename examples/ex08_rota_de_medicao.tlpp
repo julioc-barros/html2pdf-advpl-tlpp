@@ -1,0 +1,74 @@
+/*
+	Html2PDF (ADVPL/TLPP) - exemplos de uso.
+	Copyright (c) 2026 Julio | juliocbarros339@gmail.com
+	Licenca: MIT com Commons Clause (veja o arquivo LICENSE): uso livre, proibido vender.
+*/
+#include "tlpp-core.th"
+#include "tlpp-rest.th"
+
+namespace jc.h2p.exemplo
+
+/*
+	ROTA DE MEDICAO DOS EXEMPLOS (SO PARA TESTES, nunca em producao)
+	GET /jc/h2p/exemplo?n=1..7 roda o exemplo n e devolve {"erro","caminho","ms"}. O "ms" e o tempo, dentro do AppServer,
+	do exemplo inteiro (montar o HTML, converter e gravar o PDF). Usada por tools/medir_exemplos.py.
+	NAO deixe esta rota num ambiente de producao: ela grava arquivos em /spool/h2p/.
+*/
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} jcH2pExem
+Roda um dos exemplos (query n=1 a 7) e devolve o tempo gasto.
+@author Julio | juliocbarros339@gmail.com
+@since 12/12/2026
+/*/
+@Get(endpoint="/jc/h2p/exemplo", description="Roda um exemplo do Html2PDF e devolve o tempo (somente testes)")
+User Function jcH2pExem()
+
+	Local oRet  := JsonObject():New()
+	Local oQry  := oRest:getQueryRequest()
+	Local nEx   := 0
+	Local cErro := ""
+	Local cArq  := ""
+	Local nIni  := Seconds()
+	Local nMs   := 0
+	Local oEx   := Nil
+	Local bErr  := ErrorBlock({|oE| Break(oE)})
+
+	Begin Sequence
+		If ValType(oQry) == "J" .And. oQry:hasProperty("n")
+			nEx := Val(cValToChar(oQry["n"]))
+		EndIf
+		Do Case
+			Case nEx == 1
+				cArq := U_H2PEx01(@cErro)
+			Case nEx == 2
+				cArq := U_H2PEx02(@cErro)
+			Case nEx == 3
+				cArq := U_H2PEx03(@cErro)
+			Case nEx == 4
+				cArq := U_H2PEx04(@cErro)
+			Case nEx == 5
+				cArq := U_H2PEx05(@cErro)
+			Case nEx == 6
+				cArq := U_H2PEx06(@cErro)
+			Case nEx == 7
+				cArq := U_H2PEx07(@cErro)
+			Otherwise
+				cErro := "informe n=1..7"
+		EndCase
+		oRet["erro"]    := cErro
+		oRet["caminho"] := cArq
+		nMs := (Seconds() - nIni) * 1000
+		If nMs < 0
+			nMs += 86400000
+		EndIf
+		oRet["ms"]      := Round(nMs, 0)
+	Recover Using oEx
+		oRet["erro"] := "excecao: " + oEx:Description
+	End Sequence
+	ErrorBlock(bErr)
+
+	oRest:setStatusCode(200)
+	oRest:setResponse(oRet:toJson())
+
+Return .T.

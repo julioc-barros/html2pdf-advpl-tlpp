@@ -1,0 +1,264 @@
+/*
+	Html2PDF (ADVPL/TLPP) - conversor de HTML e CSS para PDF 100% em ADVPL/TLPP, sem navegador.
+	Copyright (c) 2026 Julio | juliocbarros339@gmail.com
+	Licenca: MIT com Commons Clause (veja o arquivo LICENSE): uso livre, proibido vender.
+*/
+#include "tlpp-core.th"
+#include "TOTVS.CH"
+
+namespace jc.h2p
+
+/*
+	SENHA NO PDF (jc.h2p): protege um PDF pronto com senha para abrir, 100% ADVPL (sem qpdf).
+	Chamada de fora do namespace: jc.h2p.U_JcPdfSenha(cOrigem, cSaida, cPwd, @cErro).
+
+	Padrao: "Standard Security Handler" do PDF, versao 2 revisao 3, RC4 de 128 bits, com todas as permissoes liberadas.
+	O RC4 e escrito aqui (JcPsRc4) porque a RC4Crypt nativa derruba o AppServer com chave de bytes altos.
+	A leitura e a gravacao sao as do jc.pdfmerge.tlpp (classe PdfMerge): aqui fica so a conta das chaves.
+	Como o juntar PDFs, nao leva marcadores, formulario interativo, assinatura nem os metadados do documento.
+
+	A protecao vale o que a senha vale: senha curta ou tirada de dado publico se descobre por tentativa.
+*/
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcPdfSenha
+Grava uma copia do PDF que pede senha para abrir.
+@param cOrigem, character, caminho do .pdf no servidor ou o proprio conteudo do PDF (sem senha)
+@param cSaida, character, caminho do .pdf a gravar (pode ser o de origem)
+@param cPwd, character, senha para abrir (so os 32 primeiros caracteres valem)
+@param cErro, character, por referencia: "" se deu certo; senao a mensagem
+@param cPwdDono, character, opcional: senha de dono; sem ela vale a mesma de abrir
+@return logical, .T. se gravou
+@author Julio | juliocbarros339@gmail.com
+@since 11/12/2026
+/*/
+User Function JcPdfSenha(cOrigem, cSaida, cPwd, cErro, cPwdDono)
+
+	Local oM   := Nil
+	Local lOk  := .F.
+	Local oEx  := Nil
+	Local bErr := Nil
+
+	cErro := ""
+	If .Not. (ValType(cPwd) == "C") .Or. Len(cPwd) == 0
+		cErro := "senha nao informada"
+		Return .F.
+	EndIf
+	If .Not. (ValType(cPwdDono) == "C") .Or. Len(cPwdDono) == 0
+		cPwdDono := cPwd
+	EndIf
+
+	bErr := ErrorBlock({|oE| Break(oE)})
+	Begin Sequence
+		oM := PdfMerge():New(cSaida)
+		If Len(oM:cErro) == 0
+			oM:oCifra := PdfCifra():New(cPwd, cPwdDono, cSaida)
+			lOk := oM:Add(cOrigem)
+			If lOk
+				lOk := oM:Fecha()
+			EndIf
+		EndIf
+		cErro := oM:cErro
+		If .Not. lOk
+			oM:Cancela()
+		EndIf
+	Recover Using oEx
+		lOk   := .F.
+		cErro := "erro ao proteger PDF: " + oEx:Description
+		If ValType(oM) == "O"
+			oM:Cancela()
+		EndIf
+	End Sequence
+	ErrorBlock(bErr)
+
+Return lOk
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} PdfCifra
+Chaves de um documento protegido: identificador, /O, /U e a chave do arquivo.
+@author Julio | juliocbarros339@gmail.com
+@since 11/12/2026
+/*/
+Class PdfCifra
+
+	Public Data cChave As Character
+	Public Data cId    As Character
+	Public Data cDono  As Character
+	Public Data cUsua  As Character
+
+	Public Method New( cPwd, cPwdDono, cSemente ) Constructor
+	Public Method Bytes( nObj, cDados ) As Character
+	Public Method Dicionario() As Character
+
+EndClass
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} New
+Algoritmos 3 (/O), 2 (chave do arquivo) e 5 (/U) da especificacao do PDF, revisao 3.
+/*/
+Method New( cPwd, cPwdDono, cSemente ) Class PdfCifra
+
+	Local cPad   := JcPsFixo()
+	Local cHash  := ""
+	Local cRes   := ""
+	// permissoes -4 (tudo liberado), 4 bytes do menos significativo para o mais
+	Local cPerm  := Chr(252) + Chr(255) + Chr(255) + Chr(255)
+	Local cPwdFixo := Left(cPwd + cPad, 32)
+	Local nI     := 0
+
+	::cId := MD5(FWUUIDv4() + cSemente, 1)
+
+	cHash := MD5(Left(cPwdDono + cPad, 32), 1)
+	For nI := 1 To 50
+		cHash := MD5(cHash, 1)
+	Next nI
+	cRes := JcPsRc4(cPwdFixo, cHash)
+	For nI := 1 To 19
+		cRes := JcPsRc4(cRes, JcPsXor(cHash, nI))
+	Next nI
+	::cDono := cRes
+
+	cHash := MD5(cPwdFixo + ::cDono + cPerm + ::cId, 1)
+	For nI := 1 To 50
+		cHash := MD5(cHash, 1)
+	Next nI
+	::cChave := cHash
+
+	cRes := JcPsRc4(MD5(cPad + ::cId, 1), ::cChave)
+	For nI := 1 To 19
+		cRes := JcPsRc4(cRes, JcPsXor(::cChave, nI))
+	Next nI
+	::cUsua := cRes + Left(cPad, 16)
+
+Return Self
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Bytes
+Cifra o texto ou o stream de um objeto com a chave propria dele (algoritmo 1; geracao sempre zero).
+/*/
+Method Bytes( nObj, cDados ) Class PdfCifra
+
+	Local cChaveObj := ""
+
+	If Len(cDados) == 0
+		Return cDados
+	EndIf
+	cChaveObj := MD5(::cChave + Chr(Mod(nObj, 256)) + Chr(Mod(Int(nObj / 256), 256)) + Chr(Mod(Int(nObj / 65536), 256)) + Chr(0) + Chr(0), 1)
+
+Return JcPsRc4(cDados, cChaveObj)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Dicionario
+Objeto /Encrypt do documento (nao e cifrado).
+/*/
+Method Dicionario() Class PdfCifra
+
+Return "<< /Filter /Standard /V 2 /R 3 /Length 128 /P -4 /O <" + JcPsHexa(::cDono) + "> /U <" + JcPsHexa(::cUsua) + "> >>"
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcPsFixo
+Os 32 bytes que completam a senha, definidos pela especificacao do PDF.
+/*/
+Static Function JcPsFixo()
+
+	Local aB   := {40, 191, 78, 94, 78, 117, 138, 65, 100, 0, 78, 86, 255, 250, 1, 8, 46, 46, 0, 182, 208, 104, 62, 128, 47, 12, 169, 254, 100, 83, 105, 122}
+	Local cRet := ""
+	Local nI   := 0
+
+	For nI := 1 To Len(aB)
+		cRet += Chr(aB[nI])
+	Next nI
+
+Return cRet
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcPsXor
+Cada byte da chave combinado (ou exclusivo) com o numero da rodada.
+/*/
+Static Function JcPsXor(cChave, nRodada)
+
+	Local cRet := ""
+	Local nI   := 0
+
+	For nI := 1 To Len(cChave)
+		cRet += Chr(NXor(Asc(SubStr(cChave, nI, 1)), nRodada))
+	Next nI
+
+Return cRet
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcPsHexa
+Bytes em hexadecimal.
+/*/
+Static Function JcPsHexa(cBytes)
+
+	Local cDig := "0123456789ABCDEF"
+	Local cRet := ""
+	Local nB   := 0
+	Local nI   := 0
+
+	For nI := 1 To Len(cBytes)
+		nB   := Asc(SubStr(cBytes, nI, 1))
+		cRet += SubStr(cDig, Int(nB / 16) + 1, 1) + SubStr(cDig, Mod(nB, 16) + 1, 1)
+	Next nI
+
+Return cRet
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcPsRc4
+RC4 em ADVPL. A RC4Crypt nativa derruba o AppServer (SIGSEGV) quando a chave tem bytes acima de 0x7F,
+e as chaves de um PDF protegido vem do MD5 e quase sempre os tem. Testado contra o vetor padrao e contra
+uma referencia independente com dados binarios e chave de bytes altos.
+/*/
+Static Function JcPsRc4(cDados, cChave)
+
+	Local aEst   := Array(256)
+	Local aChv   := {}
+	Local cSai   := ""
+	Local cBloco := ""
+	Local nI     := 0
+	Local nJ     := 0
+	Local nT     := 0
+	Local nB     := 0
+	Local nTam   := Len(cDados)
+	Local nLen   := Len(cChave)
+
+	For nI := 1 To nLen
+		AAdd(aChv, Asc(SubStr(cChave, nI, 1)))
+	Next nI
+	For nI := 0 To 255
+		aEst[nI + 1] := nI
+	Next nI
+	nJ := 0
+	For nI := 0 To 255
+		nJ := Mod(nJ + aEst[nI + 1] + aChv[Mod(nI, nLen) + 1], 256)
+		nT := aEst[nI + 1]
+		aEst[nI + 1] := aEst[nJ + 1]
+		aEst[nJ + 1] := nT
+	Next nI
+	nI := 0
+	nJ := 0
+	For nB := 1 To nTam
+		nI++
+		If nI > 255
+			nI := 0
+		EndIf
+		nJ += aEst[nI + 1]
+		If nJ > 255
+			nJ -= 256
+		EndIf
+		nT := aEst[nI + 1]
+		aEst[nI + 1] := aEst[nJ + 1]
+		aEst[nJ + 1] := nT
+		nT += aEst[nI + 1]
+		If nT > 255
+			nT -= 256
+		EndIf
+		cBloco += Chr(NXor(Asc(SubStr(cDados, nB, 1)), aEst[nT + 1]))
+		If Len(cBloco) >= 1024
+			cSai   += cBloco
+			cBloco := ""
+		EndIf
+	Next nB
+
+Return cSai + cBloco

@@ -1,0 +1,307 @@
+/*
+	Html2PDF (ADVPL/TLPP) - conversor de HTML e CSS para PDF 100% em ADVPL/TLPP, sem navegador.
+	Copyright (c) 2026 Julio | juliocbarros339@gmail.com
+	Licenca: MIT com Commons Clause (veja o arquivo LICENSE): uso livre, proibido vender.
+*/
+#include "tlpp-core.th"
+
+namespace jc.h2p
+
+/*
+	FONTE TRUETYPE DECLARADA PELO HTML (@font-face) - conversor HTML -> PDF em ADVPL.
+
+	Le o arquivo .ttf (data: em base64 ou arquivo do servidor), tira dele as larguras dos caracteres Windows-1252 e as
+	medidas verticais, e guarda os bytes para o PdfOut embutir a fonte inteira no PDF (/FontFile2).
+	So TrueType (contornos glyf): OpenType CFF (OTTO), WOFF e WOFF2 ficam de fora e o texto cai na fonte padrao.
+	Medidas em 1/1000 de em, como as das fontes padrao em jc.fontes.
+*/
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} TtfFonte
+Uma fonte TrueType carregada.
+@author Julio | juliocbarros339@gmail.com
+@since 10/12/2026
+/*/
+Class TtfFonte
+
+	Public Data cBin  As Character
+	Public Data cNome As Character
+	Public Data aW    As Array
+	Public Data aBox  As Array
+	Public Data nAsc  As Numeric
+	Public Data nDesc As Numeric
+	Public Data nGap  As Numeric
+	Public Data nCap  As Numeric
+	Public Data nAng  As Numeric
+	// head.flags bit 3: a fonte pede o tamanho em pixel inteiro para os avancos
+	Public Data lPpm  As Logical
+
+	Public Method New() Constructor
+	Public Method Ler( cSrc, cBase ) As Logical
+	Public Method Interpreta( cDados ) As Logical
+
+EndClass
+
+Method New() Class TtfFonte
+
+	::cBin  := ""
+	::cNome := "JcFonte"
+	::aW    := {}
+	::aBox  := {0, -200, 1000, 900}
+	::nAsc  := 905
+	::nDesc := 211
+	::nGap  := 0
+	::nCap  := 700
+	::nAng  := 0
+	::lPpm  := .F.
+
+Return Self
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Ler
+Carrega a fonte do "url(...)" do @font-face: data: em base64, ou arquivo do servidor (caminho relativo ao RootPath, caminho
+completo do sistema operacional dentro do RootPath, ou relativo a cBase). Enderecos http ficam de fora.
+/*/
+Method Ler( cSrc, cBase ) Class TtfFonte
+
+	Local cDados := ""
+	Local nP     := 0
+
+	If Lower(Left(cSrc, 5)) == "data:"
+		nP := At("base64,", cSrc)
+		If nP == 0
+			Return .F.
+		EndIf
+		cDados := Decode64(StrTran(StrTran(StrTran(StrTran(SubStr(cSrc, nP + 7), " ", ""), Chr(9), ""), Chr(10), ""), Chr(13), ""))
+	Else
+		cDados := JcHtmFtArq(cSrc, cBase)
+	EndIf
+	If .Not. (ValType(cDados) == "C")
+		Return .F.
+	EndIf
+
+Return ::Interpreta(cDados)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Interpreta
+Le as tabelas head, hhea, hmtx, cmap (formato 4), OS/2 e post. .F. se nao for um TrueType que sabemos usar.
+/*/
+Method Interpreta( cDados ) Class TtfFonte
+
+	Local oTab  := JsonObject():New()
+	Local aEsp  := {8364, 0, 8218, 402, 8222, 8230, 8224, 8225, 710, 8240, 352, 8249, 338, 0, 381, 0, 0, 8216, 8217, 8220, 8221, 8226, 8211, 8212, 732, 8482, 353, 8250, 339, 0, 382, 376}
+	Local nTabs := 0
+	Local nI    := 0
+	Local nOff  := 0
+	Local nUpm  := 0
+	Local nHm   := 0
+	Local nHx   := 0
+	Local nSub  := 0
+	Local nUni  := 0
+	Local nG    := 0
+	Local nOs   := 0
+	Local nK    := 0
+
+	If Len(cDados) < 200
+		Return .F.
+	EndIf
+	If .Not. (JcHtmFtU(cDados, 0, 4) == 65536 .Or. Left(cDados, 4) == "true")
+		Return .F.
+	EndIf
+	nTabs := JcHtmFtU(cDados, 4, 2)
+	For nI := 0 To nTabs - 1
+		nOff := 12 + (nI * 16)
+		oTab[SubStr(cDados, nOff + 1, 4)] := JcHtmFtU(cDados, nOff + 8, 4)
+	Next nI
+	If .Not. (oTab:HasProperty("head") .And. oTab:HasProperty("hhea") .And. oTab:HasProperty("hmtx") .And. oTab:HasProperty("cmap") .And. oTab:HasProperty("glyf"))
+		Return .F.
+	EndIf
+	nUpm := JcHtmFtU(cDados, oTab["head"] + 18, 2)
+	::lPpm := (Mod(Int(JcHtmFtU(cDados, oTab["head"] + 16, 2) / 8), 2) == 1)
+	If nUpm <= 0
+		Return .F.
+	EndIf
+	// cmap: subtabela formato 4, de preferencia Windows Unicode (3,1)
+	nOff := oTab["cmap"]
+	For nI := 0 To JcHtmFtU(cDados, nOff + 2, 2) - 1
+		nK := nOff + JcHtmFtU(cDados, nOff + 8 + (nI * 8), 4)
+		If JcHtmFtU(cDados, nK, 2) == 4
+			If JcHtmFtU(cDados, nOff + 4 + (nI * 8), 2) == 3 .And. JcHtmFtU(cDados, nOff + 6 + (nI * 8), 2) == 1
+				nSub := nK
+				Exit
+			EndIf
+			If nSub == 0
+				nSub := nK
+			EndIf
+		EndIf
+	Next nI
+	If nSub == 0
+		Return .F.
+	EndIf
+	::aBox := {}
+	For nI := 0 To 3
+		AAdd(::aBox, Round((JcHtmFtI(cDados, oTab["head"] + 36 + (nI * 2)) * 1000) / nUpm, 0))
+	Next nI
+	::nAsc  := (JcHtmFtI(cDados, oTab["hhea"] + 4) * 1000) / nUpm
+	::nDesc := (Abs(JcHtmFtI(cDados, oTab["hhea"] + 6)) * 1000) / nUpm
+	::nGap  := (JcHtmFtI(cDados, oTab["hhea"] + 8) * 1000) / nUpm
+	::nCap  := 700
+	If oTab:HasProperty("OS/2")
+		nOs := oTab["OS/2"]
+		// USE_TYPO_METRICS (bit 7 de fsSelection): o Chrome usa as medidas "typo"
+		If Mod(Int(JcHtmFtU(cDados, nOs + 62, 2) / 128), 2) == 1
+			::nAsc  := (JcHtmFtI(cDados, nOs + 68) * 1000) / nUpm
+			::nDesc := (Abs(JcHtmFtI(cDados, nOs + 70)) * 1000) / nUpm
+			::nGap  := (JcHtmFtI(cDados, nOs + 72) * 1000) / nUpm
+		EndIf
+		If JcHtmFtU(cDados, nOs, 2) >= 2
+			::nCap := Round((JcHtmFtI(cDados, nOs + 88) * 1000) / nUpm, 0)
+		EndIf
+	EndIf
+	::nAng := 0
+	If oTab:HasProperty("post")
+		::nAng := JcHtmFtI(cDados, oTab["post"] + 4)
+	EndIf
+	// larguras dos caracteres Windows-1252 de 32 a 255
+	nHm := JcHtmFtU(cDados, oTab["hhea"] + 34, 2)
+	nHx := oTab["hmtx"]
+	::aW := Array(224)
+	For nI := 32 To 255
+		nUni := nI
+		If nI >= 128 .And. nI <= 159
+			nUni := aEsp[nI - 127]
+		EndIf
+		nG := 0
+		If nUni > 0
+			nG := JcHtmFtG(cDados, nSub, nUni)
+		EndIf
+		::aW[nI - 31] := 0
+		If nG > 0
+			::aW[nI - 31] := Round((JcHtmFtU(cDados, nHx + (Min(nG, nHm - 1) * 4), 2) * 1000) / nUpm, 3)
+		EndIf
+	Next nI
+	::cBin := cDados
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmFtU
+Inteiro sem sinal, big-endian, de nN bytes no deslocamento nOff (base zero).
+/*/
+Static Function JcHtmFtU(cB, nOff, nN)
+
+	Local nI := 0
+	Local nV := 0
+
+	For nI := 1 To nN
+		nV := (nV * 256) + Asc(SubStr(cB, nOff + nI, 1))
+	Next nI
+
+Return nV
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmFtI
+Inteiro de 16 bits com sinal, big-endian.
+/*/
+Static Function JcHtmFtI(cB, nOff)
+
+	Local nV := JcHtmFtU(cB, nOff, 2)
+
+	If nV >= 32768
+		nV -= 65536
+	EndIf
+
+Return nV
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmFtG
+Glifo do caractere Unicode nUni na subtabela cmap formato 4 que comeca em nSub (0 = a fonte nao tem).
+/*/
+Static Function JcHtmFtG(cB, nSub, nUni)
+
+	Local nSeg := Int(JcHtmFtU(cB, nSub + 6, 2) / 2)
+	Local nFim := nSub + 14
+	Local nIni := nFim + (nSeg * 2) + 2
+	Local nDlt := nIni + (nSeg * 2)
+	Local nRng := nDlt + (nSeg * 2)
+	Local nI   := 0
+	Local nA   := 0
+	Local nR   := 0
+	Local nG   := 0
+
+	For nI := 0 To nSeg - 1
+		If JcHtmFtU(cB, nFim + (nI * 2), 2) >= nUni
+			nA := JcHtmFtU(cB, nIni + (nI * 2), 2)
+			If nA > nUni
+				Return 0
+			EndIf
+			nR := JcHtmFtU(cB, nRng + (nI * 2), 2)
+			If nR == 0
+				Return Mod(nUni + JcHtmFtU(cB, nDlt + (nI * 2), 2), 65536)
+			EndIf
+			nG := JcHtmFtU(cB, nRng + (nI * 2) + nR + ((nUni - nA) * 2), 2)
+			If nG > 0
+				nG := Mod(nG + JcHtmFtU(cB, nDlt + (nI * 2), 2), 65536)
+			EndIf
+			Return nG
+		EndIf
+	Next nI
+
+Return 0
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmFtArq
+Bytes do arquivo de fonte no servidor ("" se nao achar). O HTML pode trazer o caminho completo do sistema operacional
+(ex.: /dados/protheus/pasta/fonte.ttf): o RootPath e tirado. No Linux o nome tem maiusculas, entao tenta primeiro
+sem converter a caixa.
+/*/
+Static Function JcHtmFtArq(cSrc, cBase)
+
+	Local cArq  := cSrc
+	Local cRaiz := StrTran(GetSrvProfString("RootPath", ""), "\", "/")
+	Local aTent := {}
+	Local cBuf  := ""
+	Local nH    := -1
+	Local nI    := 0
+	Local nSz   := 0
+
+	If Len(cArq) > 520 .Or. Chr(10) $ cArq .Or. Lower(Left(cArq, 4)) == "http"
+		Return ""
+	EndIf
+	If Lower(Left(cArq, 7)) == "file://"
+		cArq := SubStr(cArq, 8)
+	EndIf
+	cArq := StrTran(cArq, "\", "/")
+	If Right(cRaiz, 1) == "/"
+		cRaiz := Left(cRaiz, Len(cRaiz) - 1)
+	EndIf
+	If Len(cRaiz) > 0 .And. Lower(Left(cArq, Len(cRaiz) + 1)) == Lower(cRaiz) + "/"
+		cArq := SubStr(cArq, Len(cRaiz) + 1)
+	EndIf
+	aTent := {cArq}
+	If ValType(cBase) == "C" .And. Len(cBase) > 0
+		AAdd(aTent, cBase + cArq)
+	EndIf
+	For nI := 1 To Len(aTent)
+		cArq := aTent[nI]
+		If .Not. IsSrvUnix()
+			cArq := StrTran(cArq, "/", "\")
+		EndIf
+		nH := FOpen(cArq, 0, , .F.)
+		If nH < 0
+			nH := FOpen(cArq, 0)
+		EndIf
+		If nH >= 0
+			Exit
+		EndIf
+	Next nI
+	If nH < 0
+		Return ""
+	EndIf
+	nSz := FSeek(nH, 0, 2)
+	FSeek(nH, 0, 0)
+	cBuf := Space(nSz)
+	FRead(nH, @cBuf, nSz)
+	FClose(nH)
+
+Return cBuf

@@ -1,0 +1,11 @@
+root = true
+
+[*]
+end_of_line = lf
+insert_final_newline = true
+charset = utf-8
+
+[*.{tlpp,prw,ch,th}]
+end_of_line = crlf
+charset = latin1
+insert_final_newline = false

@@ -1,0 +1,1948 @@
+/*
+	Html2PDF (ADVPL/TLPP) - conversor de HTML e CSS para PDF 100% em ADVPL/TLPP, sem navegador.
+	Copyright (c) 2026 Julio | juliocbarros339@gmail.com
+	Licenca: MIT com Commons Clause (veja o arquivo LICENSE): uso livre, proibido vender.
+*/
+#include "tlpp-core.th"
+#include "TOTVS.CH"
+#include "RPTDEF.CH"
+#include "FWPRINTSETUP.CH"
+#include "jc.h2p.ch"
+
+namespace jc.h2p
+
+/*
+	CONVERSOR HTML -> PDF (jc.h2p): fachada, paginacao e pintura.
+
+	Uso:  oC := jc.h2p.Conversor():New()
+	      aRet := oC:ConverterBytes(cHtml, cBase)       // tudo em memoria; cHtml em CP-1252 (oC:Decodifica converte de UTF-8)
+	      aRet := oC:Converter(cHtml, cDirPdf, cNome)   // grava cDirPdf\cNome.pdf
+	aRet = {cErro, cPdfOuCaminho, nPaginas}; cErro vazio = sucesso. Roda em job, REST e tela, sem navegador: o PDF e escrito pelo
+	proprio motor (jc.pdf.tlpp). Pagina em A4 (padrao), retrato ou paisagem, e usa @page (size, margin, :first) quando existir.
+	Unidade do layout: 1 = 1 pt, linha 0 no topo da pagina.
+*/
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Conversor
+Converte HTML em PDF usando o motor jc.h2p (DOM, CSS, layout e gerador de PDF proprio). Os metodos Pinta/PintaPg/Rect/Linha/Fonte sao o caminho legado por FWMsPrinter (lPdf := .F.), mantido como alternativa e hoje nao usado.
+@author Julio | juliocbarros339@gmail.com
+@since 26/11/2026
+/*/
+Class Conversor
+
+	Public Data oMet    As Object
+	Public Data oLy     As Object
+	Public Data oU      As Object
+	Public Data aFK     As Array
+	Public Data aFV     As Array
+	Public Data nPgW    As Numeric
+	Public Data nPgH    As Numeric
+	Public Data nMt     As Numeric
+	Public Data nMr     As Numeric
+	Public Data nMb     As Numeric
+	Public Data nMl     As Numeric
+	Public Data nMt1    As Numeric
+	Public Data nMb1    As Numeric
+	Public Data nPaper  As Numeric
+	Public Data lLand   As Logical
+	Public Data aStart  As Array
+	Public Data aPgRp   As Array   // por folha: {altura do cabecalho repetido, tabela do cabecalho, tabela do rodape}
+	Public Data nTotal  As Numeric
+	Public Data nMsCss  As Numeric
+	Public Data nMsDom  As Numeric
+	Public Data nMsLay  As Numeric
+	Public Data nMsPdf  As Numeric
+	Public Data lPdf    As Logical
+	Public Data aPgOps  As Array
+	Public Data aPgG    As Array
+	Public Data nSc     As Numeric
+	Public Data cExtOp  As Character
+	Public Data cExt1   As Character
+	Public Data lImgUrl As Logical
+	// documento sem <!DOCTYPE> (modo quirks do navegador)
+	Public Data lQuirks As Logical
+	// fonte generica (sans-serif, system-ui) como a do Chrome do Linux: DejaVu Sans, se o servidor tiver
+	Public Data lDeja   As Logical
+	Public Data nImgUrl As Numeric
+	Public Data cImgErr As Character
+	Public Data nImgPrep As Numeric
+
+	Public Method New() Constructor
+	Public Method Converter( cHtml, cDir, cNome ) As Array
+	Public Method ConverterBytes( cHtml, cBase ) As Array
+	Public Method Decodifica( cTx, cModo ) As Character
+	Public Method CarregaTtf( oAut, oCa, cBase )
+	Public Method CarregaDeja( oCa ) As Numeric
+	Public Method LayoutFit( aRoot, oCa, cBase ) As Numeric
+	Public Method Extent() As Numeric
+	Public Method Pagina( oAut ) As Logical
+	Public Method Pagina2( nTotal ) As Array
+	Public Method Pinta( cDir, cNome ) As Logical
+	Public Method Pinta2( cDir, cNome ) As Logical
+	Public Method PintaPg2( oPdf, nP ) As Logical
+	Public Method PgOps() As Array
+	Public Method PaintOps( oPdf, aLst4, nOx, nOy, nP )
+	Public Method GAdd( aOut, nP, nG, nPs, nI )
+	Public Method PintaPg( oPrn, nP ) As Logical
+	Public Method Fonte( nFace, nH, nDec )
+	Public Method Rect( oPrn, nX, nY, nW, nH, nClr )
+	Public Method Linha( oPrn, nX1, nY1, nX2, nY2, nTh, nClr, cEst )
+
+EndClass
+
+Method New() Class Conversor
+
+	::oMet   := Metricas():New()
+	::oU     := Util():New()
+	::oLy    := Nil
+	::aFK    := {}
+	::aFV    := {}
+	::nPgW   := 595.276
+	::nPgH   := 841.89
+	::nMt    := 0
+	::nMr    := 0
+	::nMb    := 0
+	::nMt1   := 0
+	::nMb1   := 0
+	::nMl    := 0
+	::nPaper := 9
+	::lLand  := .F.
+	::aStart := {0}
+	::nTotal := 0
+	::nMsCss := 0
+	::nMsDom := 0
+	::nMsLay := 0
+	::nMsPdf := 0
+	::lPdf   := .T.
+	::nSc    := 1
+	::cExtOp := ""
+	::lImgUrl := .T.
+	::lQuirks := .F.
+	::lDeja := .T.
+	::nImgUrl := 0
+	::cImgErr := ""
+	::nImgPrep := 0
+
+Return Self
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Converter
+HTML (CP-1252) para PDF em cDir\cNome.pdf. Devolve {cErro, cCaminho, nPaginas}.
+/*/
+Method Converter( cHtml, cDir, cNome ) Class Conversor
+
+	Local oDom  := Dom():New()
+	Local oUA   := Sheet():New()
+	Local oAut  := Sheet():New()
+	Local oCa   := Nil
+	Local aRoot := {}
+	Local nI    := 0
+	Local nT0   := Seconds()
+	Local nT1   := 0
+	Local nT2   := 0
+	Local nH    := 0
+	Local cErro := ""
+	Local oEx   := Nil
+	Local bErr  := ErrorBlock({|oE| Break(oE)})
+	Local cDirB := cDir
+	Local cSep  := "\"
+
+	If IsSrvUnix()
+		cSep := "/"
+		cDirB := StrTran(cDirB, "\", "/")
+	EndIf
+	If .Not. (Right(cDirB, 1) == "\") .And. .Not. (Right(cDirB, 1) == "/")
+		cDirB += cSep
+	EndIf
+	Begin Sequence
+		::lQuirks := .Not. ("<!doctype" $ Lower(Left(cHtml, 2000)))
+		aRoot := oDom:Parse(cHtml)
+		For nI := 1 To Len(oDom:aStyles)
+			oAut:AddSheet(oDom:aStyles[nI], 1)
+		Next nI
+		::Pagina(oAut)
+		oCa := Cascade():New(oUA, oAut, ::nPgW, ::nPgH)
+		oUA:AddSheet(oCa:UaCss(), 0)
+		If ::lQuirks
+			// sem <!DOCTYPE> o Chrome nao deixa a tabela herdar a letra de fora (quirks.css do navegador)
+			oUA:AddSheet("table{white-space:normal;line-height:normal;font-weight:normal;font-size:medium;font-style:normal;text-align:left}", 0)
+			oUA:AddSheet(JcHtmQkMg(), 0)
+		EndIf
+		::CarregaTtf(oAut, oCa, "")
+		If ::lDeja
+			oCa:oDeja := Self
+		EndIf
+		If ::lQuirks
+			JcHtmQkNd(aRoot)
+		EndIf
+		oCa:Run(aRoot)
+		nT1 := Seconds()
+		::oLy := Layout():New(::oMet, oCa:nRt, ::nPgW, ::nPgH)
+		::oLy:lExact := ::lPdf
+		::oLy:lQuirks := ::lQuirks
+		::oLy:nFixH := ::nPgH - ::nMt1 - ::nMb1
+		nH    := ::oLy:Run(aRoot, ::nPgW - ::nMl - ::nMr)
+		nT2   := Seconds()
+		::nTotal := nH
+		::aStart := ::Pagina2(nH)
+		If ::lPdf
+			::Pinta2(cDirB, cNome)
+		Else
+			::Pinta(cDirB, cNome)
+		EndIf
+	Recover Using oEx
+		cErro := "erro: " + oEx:Description + " | " + Left(oEx:ErrorStack, 400)
+	End Sequence
+	ErrorBlock(bErr)
+	::nMsCss := Round((nT1 - nT0) * 1000, 0)
+	::nMsLay := Round((nT2 - nT1) * 1000, 0)
+	::nMsPdf := Round((Seconds() - nT2) * 1000, 0)
+
+Return {cErro, cDirB + cNome + ".pdf", Len(::aStart)}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} CarregaTtf
+Carrega as fontes dos @font-face do documento (data: ou arquivo TrueType do servidor) e diz a cascata o indice de cada
+familia. Fonte que nao carrega fica de fora e o texto usa a proxima da lista font-family.
+/*/
+Method CarregaTtf( oAut, oCa, cBase ) Class Conversor
+
+	Local oTtf := Nil
+	Local aF   := Nil
+	Local cFam := ""
+	Local nI   := 0
+	Local nU   := 0
+	Local nFam := 0
+
+	For nI := 1 To Len(oAut:aFaces)
+		aF   := oAut:aFaces[nI]
+		cFam := aF[1]
+		For nU := 1 To Len(aF[4])
+			oTtf := TtfFonte():New()
+			If oTtf:Ler(aF[4][nU], cBase)
+				nFam := 0
+				If oCa:oFam:HasProperty(cFam)
+					nFam := Max(oCa:oFam[cFam], 0)
+				EndIf
+				oTtf:cNome := "JcFonte" + cValToChar(nI)
+				oCa:oFam[cFam] := ::oMet:AddTtf(oTtf, nFam, aF[2], aF[3])
+				Exit
+			EndIf
+		Next nU
+		If Len(aF[4]) == 0 .And. .Not. oCa:oFam:HasProperty(cFam)
+			oCa:oFam[cFam] := -1
+		EndIf
+	Next nI
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} CarregaDeja
+A fonte generica do Chrome no Linux (system-ui) e a DejaVu Sans, mais larga que a Helvetica. As quatro faces vem de dentro do
+proprio fonte (jc.fontedeja, em base64): entram como familia propria e o metodo devolve o indice dela, ou -1 se nao der.
+Na primeira vez tambem grava a pasta jcfontes no RootPath (so conveniencia; sem permissao de gravar nada muda).
+/*/
+Method CarregaDeja( oCa ) Class Conversor
+
+	Local aFc  := {{.F., .F.}, {.T., .F.}, {.F., .T.}, {.T., .T.}}
+	Local oDej := FonteDeja():New()
+	Local oTtf := Nil
+	Local nI   := 0
+	Local nFam := 0
+	Local nOk  := -1
+
+	For nI := 1 To Len(aFc)
+		oTtf := TtfFonte():New()
+		If oTtf:Interpreta(oDej:Dados(nI))
+			oTtf:cNome := "JcDejaVu" + cValToChar(nI)
+			nFam := ::oMet:AddTtf(oTtf, nFam, aFc[nI][1], aFc[nI][2])
+			If nI == 1
+				nOk := nFam
+			EndIf
+		ElseIf nI == 1
+			Return -1
+		EndIf
+	Next nI
+	oDej:Garante()
+
+Return nOk
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} LayoutFit
+Layout do documento com o "ajustar a pagina" do Chrome ao imprimir: se o conteudo passa da largura util da pagina, o layout
+e refeito UMA vez numa largura k vezes maior (k = largura do conteudo / largura da pagina, no maximo 1,5; o Chrome tambem
+refaz so uma vez) e a pagina inteira e
+desenhada reduzida por 1/k. Com k > 1 as medidas da pagina (nPgW, nPgH, margens) ficam no espaco do layout e nSc guarda 1/k.
+/*/
+Method LayoutFit( aRoot, oCa, cBase ) Class Conversor
+
+	Local nW0  := ::nPgW
+	Local nH0  := ::nPgH
+	Local nMt0 := ::nMt
+	Local nMr0 := ::nMr
+	Local nMb0 := ::nMb
+	Local nMl0 := ::nMl
+	Local nT10 := ::nMt1
+	Local nB10 := ::nMb1
+	Local nAv0 := ::nPgW - ::nMl - ::nMr
+	Local nK   := 1
+	Local nKn  := 1
+	Local nH   := 0
+	Local nTry := 0
+	Local lDo  := .T.
+	Local oAnt := Nil
+
+	::nSc := 1
+	While lDo
+		::oLy := Layout():New(::oMet, oCa:nRt, nW0 * nK, nH0 * nK)
+		::oLy:lExact := .T.
+		::oLy:lQuirks := ::lQuirks
+		::oLy:nFixH := (nH0 - nT10 - nB10) * nK
+		If ValType(cBase) == "C"
+			::oLy:cBase := cBase
+		EndIf
+		// na segunda passada (pagina reduzida) as fontes e as palavras ja medidas sao as mesmas
+		If ValType(oAnt) == "O"
+			::oLy:oTxC := oAnt:oTxC
+			::oLy:aFnC := oAnt:aFnC
+			::oLy:oAlt := oAnt:oAlt
+		EndIf
+		oAnt := ::oLy
+		nH  := ::oLy:Run(aRoot, nAv0 * nK)
+		// o Chrome reduz no maximo 1,5 vez; o que passar disso fica de fora da folha
+		nKn := Min(::Extent() / nAv0, 1.5)
+		If nTry == 0
+			::cExt1 := ::cExtOp
+		EndIf
+		lDo := .F.
+		If nKn > nK * 1.005 .And. nTry < 1
+			nK  := nKn
+			nTry++
+			lDo := .T.
+		EndIf
+	EndDo
+	If nK > 1
+		::nSc  := 1 / nK
+		::nPgW := nW0 * nK
+		::nPgH := nH0 * nK
+		::nMt  := nMt0 * nK
+		::nMr  := nMr0 * nK
+		::nMb  := nMb0 * nK
+		::nMl  := nMl0 * nK
+		::nMt1 := nT10 * nK
+		::nMb1 := nB10 * nK
+	EndIf
+
+Return nH
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Extent
+Maior x (borda direita) das caixas desenhadas (fundos, imagens, linhas), sem contar o que o recorte (overflow) esconde, as
+sombras e
+sem contar texto (o texto solto que passa da caixa faria o motor reduzir mais que o Chrome). Mede quanto o conteudo
+passa da largura da pagina.
+/*/
+Method Extent() Class Conversor
+
+	Local aOps  := ::oLy:aOps
+	Local aClip := {}
+	Local nMax  := 0
+	Local nLim  := 99999999
+	Local nR    := 0
+	Local nI    := 0
+	Local aOp   := {}
+	Local cT    := ""
+
+	::cExtOp := ""
+	For nI := 1 To Len(aOps)
+		aOp := aOps[nI]
+		cT  := aOp[OP_TYP]
+		If cT == "C"
+			AAdd(aClip, Min(nLim, aOp[OP_X] + aOp[4]))
+			nLim := aClip[Len(aClip)]
+		ElseIf cT == "E"
+			If Len(aClip) > 0
+				ASize(aClip, Len(aClip) - 1)
+			EndIf
+			nLim := 99999999
+			If Len(aClip) > 0
+				nLim := aClip[Len(aClip)]
+			EndIf
+		Else
+			nR := 0
+			If cT == "R" .And. Len(aOp) >= 9 .And. ValType(aOp[9]) == "C"
+				// sombra (box-shadow): no navegador nao aumenta a largura do conteudo
+				nR := 0
+			ElseIf cT == "R" .Or. cT == "F" .Or. cT == "G" .Or. cT == "I" .Or. cT == "J" .Or. cT == "Z" .Or. cT == "Q"
+				nR := aOp[OP_X] + aOp[4]
+			ElseIf cT == "L"
+				nR := Max(aOp[OP_X], aOp[4])
+			EndIf
+			If Min(nR, nLim) > nMax
+				::cExtOp := cT + " x=" + cValToChar(Round(aOp[OP_X], 1)) + " y=" + cValToChar(Round(aOp[OP_Y], 1)) + " r=" + cValToChar(Round(Min(nR, nLim), 1))
+				nMax := Min(nR, nLim)
+			EndIf
+		EndIf
+	Next nI
+	nMax := Max(nMax, ::oLy:nExtT)
+
+Return nMax
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Decodifica
+Texto de entrada (bytes) para Windows-1252, que e o que o motor entende. cModo: "utf8", "cp1252" ou "auto" (BOM ou
+meta charset; sem indicacao vale cp1252). UTF-8: o que nao existe em Windows-1252 (simbolos, emoji) vira "?"; nunca
+devolve vazio por causa de um caractere (o DecodeUTF8 do Protheus devolvia "").
+/*/
+Method Decodifica( cTx, cModo ) Class Conversor
+
+	Local cMd  := Lower(cModo)
+	Local cIni := ""
+	Local nB   := 0
+	Local nP   := 0
+	Local nN   := 0
+	Local nCp  := 0
+	Local cSeq := ""
+	Local cRep := ""
+
+	If Left(cTx, 3) == Chr(239) + Chr(187) + Chr(191)
+		cTx := SubStr(cTx, 4)
+		cMd := "utf8"
+	ElseIf cMd == "auto"
+		cIni := Lower(Left(cTx, 3000))
+		If "utf-8" $ cIni .Or. "utf8" $ cIni
+			cMd := "utf8"
+		Else
+			cMd := "cp1252"
+		EndIf
+	EndIf
+	If .Not. (cMd == "utf8")
+		Return cTx
+	EndIf
+
+	// sequencias de 2 bytes (U+0100 a U+07FF), 3 bytes e 4 bytes: um caractere de cada vez (o resultado nunca tem byte de partida)
+	For nB := 196 To 244
+		nN := 2
+		If nB >= 240
+			nN := 4
+		ElseIf nB >= 224
+			nN := 3
+		EndIf
+		nP := At(Chr(nB), cTx)
+		While nP > 0
+			cSeq := SubStr(cTx, nP, nN)
+			nCp  := -1
+			If .Not. JcHtmDcOk(cSeq, nN)
+				// byte solto num texto que se diz UTF-8: fica como esta (Windows-1252) e nao leva os vizinhos junto
+				nP := At(Chr(nB), cTx, nP + 1)
+				Loop
+			EndIf
+			If Len(cSeq) == nN
+				If nN == 2
+					nCp := (nB - 192) * 64 + (Asc(SubStr(cSeq, 2, 1)) - 128)
+				ElseIf nN == 3
+					nCp := (nB - 224) * 4096 + (Asc(SubStr(cSeq, 2, 1)) - 128) * 64 + (Asc(SubStr(cSeq, 3, 1)) - 128)
+				EndIf
+			EndIf
+			cRep := JcHtmDcCp(nCp)
+			cTx  := StrTran(cTx, cSeq, cRep)
+			nP   := At(Chr(nB), cTx, nP)
+		EndDo
+	Next nB
+	// 2 bytes de U+0080 a U+00FF (a maior parte do portugues)
+	For nB := 128 To 191
+		If nB >= 160
+			cTx := StrTran(cTx, Chr(194) + Chr(nB), Chr(nB))
+		Else
+			cTx := StrTran(cTx, Chr(194) + Chr(nB), "")
+		EndIf
+		cTx := StrTran(cTx, Chr(195) + Chr(nB), Chr(nB + 64))
+	Next nB
+
+Return cTx
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmDcOk
+cSeq e uma sequencia UTF-8 completa de nN bytes (os bytes depois do primeiro entre 128 e 191)?
+/*/
+Static Function JcHtmDcOk(cSeq, nN)
+
+	Local nI := 0
+	Local nB := 0
+
+	If Len(cSeq) < nN
+		Return .F.
+	EndIf
+	For nI := 2 To nN
+		nB := Asc(SubStr(cSeq, nI, 1))
+		If nB < 128 .Or. nB > 191
+			Return .F.
+		EndIf
+	Next nI
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmDcCp
+Ponto de codigo Unicode para o caractere Windows-1252 ("?" se nao existir; nCp < 0 = sequencia invalida).
+/*/
+Static Function JcHtmDcCp(nCp)
+
+	Local cTab := ";8364=128;8218=130;402=131;8222=132;8230=133;8224=134;8225=135;710=136;8240=137;352=138;8249=139;338=140;381=142;8216=145;8217=146;8220=147;8221=148;8226=149;8211=150;8212=151;732=152;8482=153;353=154;8250=155;339=156;382=158;376=159;"
+	Local cK   := ""
+	Local nP   := 0
+
+	If nCp < 0
+		Return "?"
+	EndIf
+	cK := ";" + cValToChar(nCp) + "="
+	nP := At(cK, cTab)
+	If nP > 0
+		Return Chr(Val(SubStr(cTab, nP + Len(cK), 4)))
+	EndIf
+
+Return "?"
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} ConverterBytes
+HTML (CP-1252) para PDF 100% em memoria (Linux e Windows, zero I/O de disco, ideal para REST).
+Devolve {cErro, cPdfBytes, nPaginas}.
+/*/
+Method ConverterBytes( cHtml, cBase ) Class Conversor
+
+	Local oDom  := Dom():New()
+	Local oUA   := Sheet():New()
+	Local oAut  := Sheet():New()
+	Local oImg  := Nil
+	Local oCa   := Nil
+	Local oPdf  := Nil
+	Local aRoot := {}
+	Local nI    := 0
+	Local nP    := 0
+	Local nT0   := Seconds()
+	Local nT1   := 0
+	Local nT2   := 0
+	Local nH    := 0
+	Local cErro := ""
+	Local cPdf  := ""
+	Local oEx   := Nil
+	Local bErr  := ErrorBlock({|oE| Break(oE)})
+
+	Begin Sequence
+		::lQuirks := .Not. ("<!doctype" $ Lower(Left(cHtml, 2000)))
+		aRoot := oDom:Parse(cHtml)
+		::nMsDom := Round((Seconds() - nT0) * 1000, 0)
+		If ::lImgUrl
+			// imagens http/https: baixadas (com cache) antes do layout e trocadas por arquivo local
+			oImg := ImgRemota():New()
+			::nImgUrl := oImg:Prefetch(aRoot, cBase)
+			::cImgErr := oImg:oPrep:cErro
+			::nImgPrep := oImg:oPrep:nPrep
+		EndIf
+		For nI := 1 To Len(oDom:aStyles)
+			oAut:AddSheet(oDom:aStyles[nI], 1)
+		Next nI
+		::Pagina(oAut)
+		oCa := Cascade():New(oUA, oAut, ::nPgW, ::nPgH)
+		oUA:AddSheet(oCa:UaCss(), 0)
+		If ::lQuirks
+			// sem <!DOCTYPE> o Chrome nao deixa a tabela herdar a letra de fora (quirks.css do navegador)
+			oUA:AddSheet("table{white-space:normal;line-height:normal;font-weight:normal;font-size:medium;font-style:normal;text-align:left}", 0)
+			oUA:AddSheet(JcHtmQkMg(), 0)
+		EndIf
+		::CarregaTtf(oAut, oCa, cBase)
+		If ::lDeja
+			oCa:oDeja := Self
+		EndIf
+		If ::lQuirks
+			JcHtmQkNd(aRoot)
+		EndIf
+		oCa:Run(aRoot)
+		nT1 := Seconds()
+		nH    := ::LayoutFit(aRoot, oCa, cBase)
+		nT2   := Seconds()
+		::nTotal := nH
+		::aStart := ::Pagina2(nH)
+		oPdf := PdfOut():New(::oMet)
+		oPdf:nSc := ::nSc
+		If ValType(cBase) == "C"
+			oPdf:cBase := cBase
+		EndIf
+		::aPgOps := ::PgOps()
+		For nP := 1 To Len(::aStart)
+			oPdf:NewPage(::nPgW, ::nPgH)
+			::PintaPg2(oPdf, nP)
+		Next nP
+		cPdf := oPdf:ToBytes()
+	Recover Using oEx
+		cErro := "erro: " + oEx:Description + " | " + Left(oEx:ErrorStack, 400)
+	End Sequence
+	ErrorBlock(bErr)
+	::nMsCss := Round((nT1 - nT0) * 1000, 0)
+	::nMsLay := Round((nT2 - nT1) * 1000, 0)
+	::nMsPdf := Round((Seconds() - nT2) * 1000, 0)
+
+Return {cErro, cPdf, Len(::aStart)}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Pagina
+Papel, orientacao e margens a partir de @page (size, margin, margin-*) e @page :first. Padrao: A4 retrato com 1 cm
+de margem em cada lado.
+/*/
+Method Pagina( oAut ) Class Conversor
+
+	Local aPg   := oAut:aPage
+	Local nI    := 0
+	Local nJ    := 0
+	Local aT    := {}
+	Local aQ    := {}
+	Local aM    := {28.35, 28.35, 28.35, 28.35}
+	Local aM1   := {}
+	Local aPap  := Nil
+	Local xV    := Nil
+	Local nW    := 595.276
+	Local nH    := 841.89
+	Local nCod  := 9
+	Local aNum  := {}
+	Local aCtx  := {12, 12, 595.276, 841.89}
+	Local lNome := .F.
+
+	::lLand := .F.
+	For nI := 1 To Len(aPg)
+		If aPg[nI][1] == "size"
+			aT    := ::oU:Tok(Lower(aPg[nI][2]))
+			aNum  := {}
+			lNome := .F.
+			For nJ := 1 To Len(aT)
+				aPap := JcHtmPtPp(aT[nJ])
+				If aT[nJ] == "landscape"
+					::lLand := .T.
+				ElseIf ValType(aPap) == "A"
+					nW    := aPap[1]
+					nH    := aPap[2]
+					nCod  := aPap[3]
+					lNome := .T.
+				Else
+					xV := ::oU:Dim(aT[nJ], aCtx)
+					If ValType(xV) == "N"
+						AAdd(aNum, xV)
+					EndIf
+				EndIf
+			Next nJ
+			If Len(aNum) >= 2
+				nW := aNum[1]
+				nH := aNum[2]
+			ElseIf Len(aNum) == 1 .And. .Not. lNome
+				// uma medida so: folha quadrada
+				nW := aNum[1]
+				nH := aNum[1]
+			EndIf
+		Else
+			// margem nao informada continua com o padrao de 1 cm, lado a lado
+			JcHtmPtDc(::oU, aPg[nI][1], aPg[nI][2], aM, aCtx)
+		EndIf
+	Next nI
+	aM1 := AClone(aM)
+	For nI := 1 To Len(oAut:aPageF)
+		JcHtmPtDc(::oU, oAut:aPageF[nI][1], oAut:aPageF[nI][2], aM1, aCtx)
+	Next nI
+	::nPgW   := nW
+	::nPgH   := nH
+	::nPaper := nCod
+	If ::lLand
+		::nPgW := nH
+		::nPgH := nW
+	EndIf
+	// margens como o Chrome (medido no do servidor): truncadas para pixel inteiro, origem em ponto inteiro (6 mm = 16 pt)
+	// e area util calculada nesses pixels
+	::nMl := aM[4]
+	::nMr := aM[2]
+	If ::nMl > 0 .Or. ::nMr > 0
+		aQ    := {JcHtmPtMg(::nMl), JcHtmPtMg(::nMr)}
+		::nMl := aQ[1][2]
+		::nMr := ::nPgW - ::nMl - ((Round(::nPgW / 0.75, 0) - aQ[1][1] - aQ[2][1]) * 0.75)
+	EndIf
+	aQ    := JcHtmPtVt(aM[1], aM[3], ::nPgH)
+	::nMt := aQ[1]
+	::nMb := aQ[2]
+	// primeira folha (@page :first): so as margens de cima e de baixo mudam
+	aQ     := JcHtmPtVt(aM1[1], aM1[3], ::nPgH)
+	::nMt1 := aQ[1]
+	::nMb1 := aQ[2]
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPtPp
+Tamanho de papel pelo nome do CSS: {largura, altura, codigo do Windows} em pontos, ou Nil se nao for um nome.
+/*/
+Static Function JcHtmPtPp(cNome)
+
+	Local aNm := {"a4", "a3", "letter", "legal", "a5", "a6", "b4", "b5", "jis-b4", "jis-b5", "ledger"}
+	Local aMd := {{595.276, 841.89, 9}, {841.89, 1190.551, 8}, {612, 792, 1}, {612, 1008, 5}, {419.528, 595.276, 11}, ;
+		{297.638, 419.528, 9}, {708.661, 1000.63, 9}, {498.898, 708.661, 9}, {728.504, 1031.811, 9}, {515.906, 728.504, 9}, ;
+		{792, 1224, 9}}
+	Local nP  := AScan(aNm, cNome)
+
+	If nP == 0
+		Return Nil
+	EndIf
+
+Return aMd[nP]
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPtDc
+Aplica uma declaracao margin ou margin-* sobre aM = {cima, direita, baixo, esquerda}. "auto" vale a margem padrao de 1 cm
+(medido no Chrome do servidor, a referencia).
+/*/
+Static Function JcHtmPtDc(oU, cP, cV, aM, aCtx)
+
+	Local aT  := {}
+	Local aQ  := {}
+	Local aOr := {}
+	Local xV  := Nil
+	Local nI  := 0
+	Local nP  := 0
+
+	If .Not. (cP == "margin" .Or. Left(cP, 7) == "margin-")
+		Return Nil
+	EndIf
+	aT := oU:Tok(cV)
+	For nI := 1 To Len(aT)
+		xV := oU:Dim(aT[nI], aCtx)
+		If Lower(aT[nI]) == "auto"
+			xV := 28.35
+		EndIf
+		If ValType(xV) == "N"
+			AAdd(aQ, xV)
+		EndIf
+	Next nI
+	If Len(aQ) == 0
+		Return Nil
+	EndIf
+	If cP == "margin"
+		// ordem do CSS com 1, 2, 3 ou 4 valores
+		aOr := {{1, 1, 1, 1}, {1, 2, 1, 2}, {1, 2, 3, 2}, {1, 2, 3, 4}}
+		nP  := Min(Len(aQ), 4)
+		For nI := 1 To 4
+			aM[nI] := aQ[aOr[nP][nI]]
+		Next nI
+	Else
+		nP := AScan({"margin-top", "margin-right", "margin-bottom", "margin-left"}, cP)
+		If nP > 0
+			aM[nP] := aQ[1]
+		EndIf
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPtVt
+Margens de cima e de baixo ajustadas ao pixel, como o Chrome: {cima, baixo}.
+/*/
+Static Function JcHtmPtVt(nTop, nBot, nPgH)
+
+	Local aQ  := {}
+	Local nMt := 0
+
+	If .Not. (nTop > 0 .Or. nBot > 0)
+		Return {nTop, nBot}
+	EndIf
+	aQ  := {JcHtmPtMg(nTop), JcHtmPtMg(nBot)}
+	nMt := aQ[1][2]
+
+Return {nMt, nPgH - nMt - ((Round(nPgH / 0.75, 0) - aQ[1][1] - aQ[2][1]) * 0.75)}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Pagina2
+Posicoes (y do documento) onde cada pagina comeca. Quebra so em oportunidades registradas (fim de linha de texto,
+de bloco ou de linha de tabela) ou em page-break forcado; sem oportunidade no intervalo, corta no limite.
+/*/
+Method Pagina2( nTotal ) Class Conversor
+
+	Local nSpl   := 0
+	Local nHc    := ::nPgH - ::nMt1 - ::nMb1
+	Local aPgs     := {0}
+	Local aB     := ASort(AClone(::oLy:aBrk))
+	Local aF     := ASort(AClone(::oLy:aForce))
+	Local aI     := ASort(AClone(::oLy:aIni))
+	Local lNat   := .F.
+	Local nStart := 0
+	Local nLim   := 0
+	Local nCut   := 0
+	Local nI     := 0
+	Local nGuard := 0
+	Local aOp    := {}
+	Local nTopo  := 0
+	Local nPass  := 0
+	Local lSubiu := .F.
+	Local nHd    := 0
+	Local aRod   := Nil
+
+	aF := JcHtmPgVz(aF, ::oLy:aOps)
+	// rodape (grupo comum) que passa da quebra forcada do fim do documento: vai para uma folha nova, como no Chrome
+	For nI := 1 To Len(::oLy:aUnit)
+		For nPass := 1 To Len(::oLy:aForce)
+			nTopo := ::oLy:aForce[nPass]
+			If nTopo >= nTotal - 1 .And. ::oLy:aUnit[nI][1] < nTopo - 0.5 .And. ::oLy:aUnit[nI][2] > nTopo + 0.5
+				If AScan(aF, {|y| Abs(y - nTopo) < 0.5}) == 0
+					AAdd(aF, nTopo)
+				EndIf
+				nTotal := nTopo + (::oLy:aUnit[nI][2] - ::oLy:aUnit[nI][1])
+			EndIf
+		Next nPass
+	Next nI
+	nPass := 0
+	::aPgRp := {{0, Nil, Nil}}
+	While ((nStart + nHc - nHd) < (nTotal - 0.01) .Or. JcHtmPgFo(aF, nStart, nTotal)) .And. nGuard < 500
+		nGuard++
+		nLim := nStart + nHc - nHd
+		// tabela com tfoot que passa do fim da folha: o rodape dela se repete aqui, entao reserva o espaco
+		aRod := JcHtmRpFt(::oLy:aRepeat, nStart, nLim, nHc, aF)
+		If ValType(aRod) == "A"
+			nLim -= aRod[7]
+		EndIf
+		nCut := 0
+		lNat := .F.
+		For nI := 1 To Len(aF)
+			If aF[nI] > nStart + 0.5 .And. aF[nI] <= nLim + 0.01 .And. aF[nI] < nTotal - 0.5
+				nCut := aF[nI]
+				Exit
+			EndIf
+		Next nI
+		If nCut == 0
+			For nI := Len(aB) To 1 Step -1
+				If aB[nI] > nStart + 1 .And. aB[nI] <= nLim + 0.01
+					nCut := aB[nI]
+					lNat := .T.
+					Exit
+				EndIf
+			Next nI
+		EndIf
+		If nCut == 0
+			// sem ponto de quebra (ex.: dentro de um grid): corta no fim da folha, mas nunca no meio de uma linha de texto;
+			// o Chrome leva a linha inteira para a folha seguinte
+			nCut  := nLim
+			nPass := 0
+			lSubiu := .T.
+			While lSubiu .And. nPass < 4
+				lSubiu := .F.
+				nPass++
+				For nI := 1 To Len(::oLy:aOps)
+					aOp := ::oLy:aOps[nI]
+					If aOp[OP_TYP] == "T"
+						nTopo := aOp[OP_Y] - (aOp[6] * 0.9)
+						If nTopo > nStart + 1 .And. nTopo < nCut - 0.01 .And. aOp[OP_Y] + (aOp[6] * 0.2) > nCut + 0.5
+							nCut   := nTopo
+							lSubiu := .T.
+						EndIf
+					EndIf
+				Next nI
+			EndDo
+		EndIf
+		For nI := 1 To Len(::oLy:aKeep)
+			If ::oLy:aKeep[nI][1] > (nStart + 1) .And. ::oLy:aKeep[nI][1] < (nCut - 0.01) .And. ::oLy:aKeep[nI][2] > (nCut + 0.01) .And. (::oLy:aKeep[nI][2] - ::oLy:aKeep[nI][1]) <= nHc
+				nCut := ::oLy:aKeep[nI][1]
+			EndIf
+		Next nI
+		// linha de tabela alta que nao cabe no resto da folha: o Chrome a parte entre as linhas de texto
+		If lNat
+			nSpl := JcHtmPgLn(::oLy:aRowSp, ::oLy:aOps, nStart, nCut, nLim)
+			If nSpl > nCut
+				nCut := nSpl
+				lNat := .F.
+			EndIf
+		EndIf
+		// em quebra natural, a margem que sobraria no topo da folha seguinte some (como no Chrome)
+		If lNat
+			nCut := JcHtmPgMg(nCut, aI, ::oLy:aOps, nHc / 4)
+		EndIf
+		nCut := JcHtmRpCb(::oLy:aRepeat, nStart, nCut)
+		If ValType(aRod) == "A" .And. nCut > aRod[2] + 0.5 .And. nCut < aRod[3] + 0.5
+			ATail(::aPgRp)[3] := aRod
+		EndIf
+		AAdd(aPgs, nCut)
+		nStart := nCut
+		nHc    := ::nPgH - ::nMt - ::nMb
+		AAdd(::aPgRp, JcHtmRpHd(::oLy:aRepeat, nStart, nHc))
+		nHd := ATail(::aPgRp)[1]
+	EndDo
+
+Return aPgs
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmRpHd
+Folha que comeca no meio do corpo de uma tabela repete o thead dela (se ele couber em um quarto da folha, como no Chrome).
+Devolve {altura do cabecalho, tabela, Nil}.
+/*/
+Static Function JcHtmRpHd(aRep, nStart, nHc)
+
+	Local nI := 0
+
+	For nI := 1 To Len(aRep)
+		If aRep[nI][6] > 0 .And. aRep[nI][6] <= nHc / 4 .And. nStart >= aRep[nI][2] - 0.5 .And. nStart < aRep[nI][3] - 0.5
+			Return {aRep[nI][6], aRep[nI], Nil}
+		EndIf
+	Next nI
+
+Return {0, Nil, Nil}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmRpFt
+Tabela com tfoot que comeca antes do limite da folha e nao termina nela: o rodape se repete no fim da folha.
+/*/
+Static Function JcHtmRpFt(aRep, nStart, nLim, nHc, aForce)
+
+	Local nI   := 0
+	Local nFim := 0
+
+	For nI := 1 To Len(aRep)
+		nFim := aRep[nI][3] + aRep[nI][7]
+		If aRep[nI][7] > 0 .And. aRep[nI][7] <= nHc / 4 .And. aRep[nI][1] < nLim - aRep[nI][7] .And. aRep[nI][3] > nStart + 1 .And. nFim > nLim + 0.01
+			// a folha termina numa quebra forcada antes do fim da tabela (caixa de altura fixa): nao ha onde repetir
+			If AScan(aForce, {|y| y > nStart + 0.5 .And. y <= nFim}) == 0
+				Return aRep[nI]
+			EndIf
+		EndIf
+	Next nI
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmRpCb
+O thead nao fica sozinho no fim da folha: um corte dentro dele (ou logo depois) volta para o inicio da tabela.
+/*/
+Static Function JcHtmRpCb(aRep, nStart, nCut)
+
+	Local nI := 0
+
+	For nI := 1 To Len(aRep)
+		If aRep[nI][6] > 0 .And. nCut > aRep[nI][1] + 0.5 .And. nCut <= aRep[nI][2] + 2 .And. aRep[nI][1] > nStart + 1
+			Return aRep[nI][1]
+		EndIf
+	Next nI
+
+Return nCut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPgUn
+Conteudo que passa por uma quebra forcada (caixa de altura fixa estourada), como o Chrome mostra:
+- <thead>/<tfoot> que nao cabe vai inteiro para a folha seguinte;
+- se a folha seguinte comeca com uma caixa posicionada de fundo opaco, ela cobre tudo o que veio das anteriores.
+/*/
+Static Function JcHtmPgUn(oLy, aStart, nLarg)
+
+	Local lCob := .F.
+	Local nP   := 0
+	Local nB   := 0
+	Local nI   := 0
+	Local nK   := 0
+	Local aOp  := {}
+	Local aUn  := {}
+	Local nDy  := 0
+	Local nY2  := 0
+
+	For nP := 2 To Len(aStart)
+		nB := aStart[nP]
+		If AScan(oLy:aForce, {|y| Abs(y - nB) < 0.5}) == 0
+			Loop
+		EndIf
+		lCob := (AScan(oLy:aCover, {|c| Abs(c[OP_Y] - nB) < 0.5 .And. c[4] >= nLarg - 1}) > 0)
+		For nI := 1 To Len(oLy:aUnit)
+			aUn := oLy:aUnit[nI]
+			If aUn[1] >= nB - 0.5 .Or. aUn[2] <= nB + 0.5
+				Loop
+			EndIf
+			nDy := nB - aUn[1]
+			For nK := 1 To Len(aUn[3])
+				aOp := aUn[3][nK]
+				If lCob
+					aOp[OP_TYP] := ""
+				Else
+					If aOp[OP_TYP] == "L"
+						aOp[5] += nDy
+					EndIf
+					aOp[OP_Y] += nDy
+				EndIf
+			Next nK
+		Next nI
+		If .Not. lCob
+			Loop
+		EndIf
+		For nI := 1 To Len(oLy:aOps)
+			aOp := oLy:aOps[nI]
+			If aOp[OP_TYP] == "I" .Or. aOp[OP_TYP] == "R" .Or. aOp[OP_TYP] == "G"
+				nY2 := aOp[OP_Y] + aOp[5]
+				If aOp[OP_Y] < nB - 0.5 .And. nY2 > nB
+					// imagem nao se parte (o Chrome a leva para a folha seguinte, onde fica coberta); fundo termina no fim da folha
+					If aOp[OP_TYP] == "I"
+						aOp[OP_TYP] := ""
+					Else
+						aOp[5] := nB - aOp[OP_Y]
+					EndIf
+				EndIf
+			EndIf
+		Next nI
+	Next nP
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmQkMg
+Sem <!DOCTYPE> o Chrome ignora a margem padrao (do navegador, nao a do autor) de titulos, paragrafos e listas no comeco
+do <body> e das celulas, e a de titulos e paragrafos no fim das celulas. Os elementos sao marcados por JcHtmQkNd.
+/*/
+Static Function JcHtmQkMg()
+Return "[data-qi]{margin-top:0}[data-qf]{margin-bottom:0}"
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmQkNd
+Marca (data-qi / data-qf) o titulo, paragrafo ou lista que e o primeiro ou o ultimo conteudo do <body> ou da celula.
+Texto solto antes ou depois tira o elemento dessa posicao.
+/*/
+Static Function JcHtmQkNd(aNo)
+
+	Local aKid := aNo[ND_KID]
+	Local nI   := 0
+
+	If aNo[ND_TAG] == "td" .Or. aNo[ND_TAG] == "th" .Or. aNo[ND_TAG] == "body"
+		For nI := 1 To Len(aKid)
+			If JcHtmQkTx(aKid[nI])
+				Loop
+			EndIf
+			JcHtmQkSt(aKid[nI], "data-qi")
+			Exit
+		Next nI
+		If .Not. (aNo[ND_TAG] == "body")
+			For nI := Len(aKid) To 1 Step -1
+				If JcHtmQkTx(aKid[nI])
+					Loop
+				EndIf
+				JcHtmQkSt(aKid[nI], "data-qf")
+				Exit
+			Next nI
+		EndIf
+	EndIf
+	For nI := 1 To Len(aKid)
+		If .Not. (aKid[nI][ND_TAG] == "")
+			JcHtmQkNd(aKid[nI])
+		EndIf
+	Next nI
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmQkTx
+No de texto so com espacos e quebras de linha (nao conta como conteudo).
+/*/
+Static Function JcHtmQkTx(aNo)
+
+	Local cT := ""
+
+	If .Not. (aNo[ND_TAG] == "")
+		Return .F.
+	EndIf
+	cT := StrTran(StrTran(StrTran(StrTran(aNo[ND_TXT], Chr(9), ""), Chr(10), ""), Chr(13), ""), " ", "")
+
+Return Len(cT) == 0
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmQkSt
+Grava a marca no elemento, se for um dos que tem margem padrao.
+/*/
+Static Function JcHtmQkSt(aNo, cMarca)
+
+	// no fim da celula o Chrome so ignora a margem de titulos e paragrafos (a de listas e mantida)
+	If "," + aNo[ND_TAG] + "," $ ",h1,h2,h3,h4,h5,h6,p," .Or. (cMarca == "data-qi" .And. "," + aNo[ND_TAG] + "," $ ",ul,ol,dl,pre,blockquote,")
+		If ValType(aNo[ND_ATT]) == "J"
+			aNo[ND_ATT][cMarca] := "1"
+		EndIf
+	EndIf
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPgLn
+Corte dentro de uma linha de tabela alta: o ponto mais baixo que cabe na folha sem atravessar texto nem imagem, com pelo
+menos duas linhas de texto de cada lado (orphans e widows, como no Chrome). Devolve nCut quando nao da para partir.
+/*/
+Static Function JcHtmPgLn(aSp, aOps, nStart, nCut, nLim)
+
+	Local nR    := 0
+	Local nI    := 0
+	Local nK    := 0
+	Local nCand := nLim
+	Local nTopo := 0
+	Local nBase := 0
+	Local lSub  := .T.
+	Local nPass := 0
+	Local nVolta := 0
+	Local nAci  := 0
+	Local nAba  := 0
+	Local nUlt  := 0
+	Local nTpU  := 0
+	Local aOp   := {}
+	Local aLin  := {}
+	Local aIns  := {}
+
+	For nI := 1 To Len(aSp)
+		If aSp[nI][1] < nLim - 1 .And. aSp[nI][2] > nLim + 0.5 .And. aSp[nI][1] >= nCut - 3
+			nR := nI
+			Exit
+		EndIf
+	Next nI
+	If nR == 0
+		Return nCut
+	EndIf
+	// o que esta dentro da linha: {topo, base, linha de base do texto (0 = imagem), base para caber na folha}. A base que
+	// vale entre linhas vizinhas e a justa (descendente); para caber na folha conta a caixa da linha, um pouco maior
+	For nI := 1 To Len(aOps)
+		aOp := aOps[nI]
+		If aOp[OP_TYP] == "T"
+			nTopo := aOp[OP_Y] - (aOp[6] * 0.85)
+			If nTopo >= aSp[nR][1] - 1 .And. aOp[OP_Y] <= aSp[nR][2] + 1
+				AAdd(aIns, {nTopo, aOp[OP_Y] + (aOp[6] * 0.2), aOp[OP_Y], aOp[OP_Y] + (aOp[6] * 0.3)})
+			EndIf
+		ElseIf aOp[OP_TYP] == "I" .Or. aOp[OP_TYP] == "Z"
+			If aOp[OP_Y] >= aSp[nR][1] - 1 .And. aOp[OP_Y] + aOp[5] <= aSp[nR][2] + 1
+				AAdd(aIns, {aOp[OP_Y], aOp[OP_Y] + aOp[5], 0, aOp[OP_Y] + aOp[5]})
+			EndIf
+		EndIf
+	Next nI
+	// o primeiro conteudo que nao cabe define o corte
+	For nI := 1 To Len(aIns)
+		If aIns[nI][4] > nLim + 0.01 .And. aIns[nI][1] < nCand
+			nCand := aIns[nI][1]
+		EndIf
+	Next nI
+	For nVolta := 1 To 2
+		lSub  := .T.
+		nPass := 0
+		While lSub .And. nPass < 8
+			lSub := .F.
+			nPass++
+			For nI := 1 To Len(aIns)
+				If aIns[nI][1] < nCand - 0.01 .And. aIns[nI][2] > nCand + 0.5
+					nCand := aIns[nI][1]
+					lSub  := .T.
+				EndIf
+			Next nI
+		EndDo
+		aLin := {}
+		nAci := 0
+		nAba := 0
+		nUlt := -1
+		nTpU := 0
+		For nI := 1 To Len(aIns)
+			If aIns[nI][3] > 0
+				nBase := Round(aIns[nI][3], 0)
+				nK    := AScan(aLin, {|x| Abs(x - nBase) <= 1})
+				If nK == 0
+					AAdd(aLin, nBase)
+					If aIns[nI][3] <= nCand
+						nAci++
+					Else
+						nAba++
+					EndIf
+				EndIf
+				If aIns[nI][3] <= nCand .And. aIns[nI][3] > nUlt
+					nUlt := aIns[nI][3]
+					nTpU := aIns[nI][1]
+				EndIf
+			EndIf
+		Next nI
+		// uma linha sozinha na folha seguinte: leva mais uma junto
+		If nAba == 1 .And. nVolta == 1 .And. nUlt > 0
+			nCand := nTpU
+		Else
+			Exit
+		EndIf
+	Next nVolta
+	If nAci < 2 .Or. nAba < 2 .Or. nCand <= nStart + 1 .Or. nCand <= nCut
+		Return nCut
+	EndIf
+
+Return nCand
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPgMg
+Avanca o corte nCut ate o topo do proximo bloco, desde que no intervalo nao haja nada desenhado (so margem).
+/*/
+Static Function JcHtmPgMg(nCut, aIni, aOps, nMax)
+
+	Local nProx := 0
+	Local nI    := 0
+	Local aOp   := {}
+	Local cT    := ""
+
+	For nI := 1 To Len(aIni)
+		If aIni[nI] >= nCut - 0.01
+			nProx := aIni[nI]
+			Exit
+		EndIf
+	Next nI
+	If nProx - nCut <= 0.01 .Or. nProx - nCut > nMax
+		Return nCut
+	EndIf
+	For nI := 1 To Len(aOps)
+		aOp := aOps[nI]
+		cT  := aOp[OP_TYP]
+		If .Not. (cT == "C" .Or. cT == "E") .And. aOp[OP_Y] > nCut + 0.5 .And. aOp[OP_Y] < nProx - 0.5
+			Return nCut
+		EndIf
+	Next nI
+
+Return nProx
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Fonte
+TFont para face (1 a 12), altura de TFont e decoracao (1 = sublinhado). Guarda em cache.
+/*/
+Method Fonte( nFace, nH, nDec ) Class Conversor
+
+	Local cK   := cValToChar(nFace) + "|" + cValToChar(nH) + "|" + cValToChar(Mod(nDec, 2))
+	Local nP   := AScan(::aFK, cK)
+	Local aNm  := {"Arial", "Times New Roman", "Courier New"}
+	Local nFam := Int((nFace - 1) / 4) + 1
+	Local nSt  := Mod(nFace - 1, 4) + 1
+	Local lB   := (nSt >= 3)
+	Local lI   := (nSt == 2 .Or. nSt == 4)
+	Local oF   := Nil
+
+	If nP > 0
+		Return ::aFV[nP]
+	EndIf
+	// fonte de @font-face so existe no PDF proprio; no desenho pelo FWMsPrinter vale Arial
+	If nFace > 12
+		nFam := 1
+		lB   := ::oMet:Ttf(nFace)[2]
+		lI   := .F.
+	EndIf
+	oF := TFont():New(aNm[nFam], , -nH, , lB, , , , , (Mod(nDec, 2) == 1), lI)
+	AAdd(::aFK, cK)
+	AAdd(::aFV, oF)
+
+Return oF
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Rect
+Retangulo cheio (coordenadas ja na pagina, em pt). Retangulos finos viram segmento com a espessura.
+/*/
+Method Rect( oPrn, nX, nY, nW, nH, nClr ) Class Conversor
+
+	Local nTop := Round(nY, 0)
+	Local nLef := Round(nX, 0)
+	Local nBot := Round(nY + nH, 0)
+	Local nRig := Round(nX + nW, 0)
+	Local oBr  := Nil
+
+	If nBot <= nTop .Or. nRig <= nLef
+		Return .F.
+	EndIf
+	If (nBot - nTop) <= 6 .Or. (nRig - nLef) <= 6
+		If (nRig - nLef) >= (nBot - nTop)
+			oPrn:Line(Round((nTop + nBot) / 2, 0), nLef, Round((nTop + nBot) / 2, 0), nRig, nClr, StrZero(Min(Max(nBot - nTop, 1), 99), 2))
+		Else
+			oPrn:Line(nTop, Round((nLef + nRig) / 2, 0), nBot, Round((nLef + nRig) / 2, 0), nClr, StrZero(Min(Max(nRig - nLef, 1), 99), 2))
+		EndIf
+		Return .T.
+	EndIf
+	oBr := TBrush():New(, nClr)
+	oPrn:FillRect({nTop, nLef, nBot, nRig}, oBr)
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Linha
+Segmento horizontal ou vertical com espessura em pt (solido, tracejado ou pontilhado).
+/*/
+Method Linha( oPrn, nX1, nY1, nX2, nY2, nTh, nClr, cEst ) Class Conversor
+
+	Local cTh  := StrZero(Min(Max(Round(nTh, 0), 1), 99), 2)
+	Local nOn  := Max(nTh * 3, 2)
+	Local nOff := Max(nTh * 3, 2)
+	Local nPos := 0
+	Local nEnd := 0
+	Local lHor := (Abs(nY2 - nY1) < Abs(nX2 - nX1))
+
+	If cEst == "dotted"
+		nOn  := Max(nTh, 1)
+		nOff := Max(nTh * 2, 2)
+	EndIf
+	If cEst == "dashed" .Or. cEst == "dotted"
+		If lHor
+			nPos := nX1
+			While nPos < nX2
+				nEnd := Min(nPos + nOn, nX2)
+				oPrn:Line(Round(nY1, 0), Round(nPos, 0), Round(nY1, 0), Round(nEnd, 0), nClr, cTh)
+				nPos += nOn + nOff
+			EndDo
+		Else
+			nPos := nY1
+			While nPos < nY2
+				nEnd := Min(nPos + nOn, nY2)
+				oPrn:Line(Round(nPos, 0), Round(nX1, 0), Round(nEnd, 0), Round(nX1, 0), nClr, cTh)
+				nPos += nOn + nOff
+			EndDo
+		EndIf
+		Return .T.
+	EndIf
+	If lHor
+		oPrn:Line(Round(nY1, 0), Round(nX1, 0), Round(nY1, 0), Round(nX2, 0), nClr, cTh)
+	Else
+		oPrn:Line(Round(nY1, 0), Round(nX1, 0), Round(nY2, 0), Round(nX1, 0), nClr, cTh)
+	EndIf
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} PintaPg
+Pinta uma pagina: fundos, imagens, bordas e texto, nesta ordem.
+/*/
+Method PintaPg( oPrn, nP ) Class Conversor
+
+	Local nS    := ::aStart[nP]
+	Local nE    := 99999999
+	Local aOps  := ::oLy:aOps
+	Local nI    := 0
+	Local nPass := 0
+	Local aOp   := {}
+	Local cT    := ""
+	Local nY1   := 0
+	Local nY2   := 0
+	Local nRow  := 0
+	Local nCol  := 0
+	Local cArq  := ""
+	Local nTop  := ::nMt
+
+	If nP == 1
+		nTop := ::nMt1
+	EndIf
+	If nP < Len(::aStart)
+		nE := ::aStart[nP + 1]
+	EndIf
+	For nPass := 1 To 4
+		For nI := 1 To Len(aOps)
+			aOp := aOps[nI]
+			cT  := aOp[OP_TYP]
+			If nPass == 1 .And. cT == "R"
+				nY1 := Max(aOp[OP_Y], nS)
+				nY2 := Min(aOp[OP_Y] + aOp[5], nE)
+				If nY2 > nY1
+					::Rect(oPrn, ::nMl + aOp[OP_X], nTop + (nY1 - nS), aOp[4], nY2 - nY1, aOp[6])
+				EndIf
+			ElseIf (nPass == 2 .And. cT == "I") .Or. (nPass == 4 .And. cT == "J")
+				If aOp[OP_Y] >= nS .And. aOp[OP_Y] < nE
+					cArq := JcHtmPtImg(aOp[6])
+					If Len(cArq) > 0
+						oPrn:SayBitmap(Round(nTop + (aOp[OP_Y] - nS), 0), Round(::nMl + aOp[OP_X], 0), cArq, Round(aOp[4], 0), Round(aOp[5], 0))
+					EndIf
+				EndIf
+			ElseIf nPass == 3 .And. cT == "L"
+				If Abs(aOp[5] - aOp[OP_Y]) < 0.001
+					If aOp[OP_Y] >= nS - 0.01 .And. aOp[OP_Y] <= nE + 0.01
+						::Linha(oPrn, ::nMl + aOp[OP_X], nTop + (aOp[OP_Y] - nS), ::nMl + aOp[4], nTop + (aOp[OP_Y] - nS), aOp[6], aOp[7], aOp[8])
+					EndIf
+				Else
+					nY1 := Max(Min(aOp[OP_Y], aOp[5]), nS)
+					nY2 := Min(Max(aOp[OP_Y], aOp[5]), nE)
+					If nY2 > nY1
+						::Linha(oPrn, ::nMl + aOp[OP_X], nTop + (nY1 - nS), ::nMl + aOp[OP_X], nTop + (nY2 - nS), aOp[6], aOp[7], aOp[8])
+					EndIf
+				EndIf
+			ElseIf nPass == 4 .And. cT == "F"
+				nY1 := Max(aOp[OP_Y], nS)
+				nY2 := Min(aOp[OP_Y] + aOp[5], nE)
+				If nY2 > nY1
+					::Rect(oPrn, ::nMl + aOp[OP_X], nTop + (nY1 - nS), aOp[4], nY2 - nY1, aOp[6])
+				EndIf
+			ElseIf nPass == 4 .And. cT == "T"
+				If aOp[OP_Y] > nS .And. aOp[OP_Y] <= nE
+					nRow := Round(nTop + (aOp[OP_Y] - nS), 0)
+					nCol := Round(::nMl + aOp[OP_X], 0)
+					oPrn:Say(nRow, nCol, aOp[9], ::Fonte(aOp[5], aOp[6], aOp[8]), , aOp[7])
+				EndIf
+			EndIf
+		Next nI
+	Next nPass
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPgFo
+Existe quebra de pagina forcada depois de nStart e antes do fim (nTotal)?
+/*/
+Static Function JcHtmPgFo(aF, nStart, nTotal)
+
+	Local nI := 0
+
+	For nI := 1 To Len(aF)
+		If aF[nI] > (nStart + 0.5) .And. aF[nI] < (nTotal - 0.5)
+			Return .T.
+		EndIf
+	Next nI
+
+Return .F.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPgVz
+Tira as quebras forcadas sem nada desenhado depois (page-break-after no ultimo bloco com altura sobrando abaixo): o Chrome
+nao abre uma pagina em branco nesse caso.
+/*/
+Static Function JcHtmPgVz(aF, aOps)
+
+	Local aOut := {}
+	Local nUlt := 0
+	Local nY   := 0
+	Local nI   := 0
+
+	If Len(aF) == 0
+		Return aF
+	EndIf
+	For nI := 1 To Len(aOps)
+		If .Not. (aOps[nI][OP_TYP] == "C") .And. .Not. (aOps[nI][OP_TYP] == "E")
+			nY := aOps[nI][3]
+			If aOps[nI][OP_TYP] == "L"
+				// a borda de baixo do ultimo bloco fica em cima da quebra: descontada a espessura
+				nY -= aOps[nI][6]
+			EndIf
+			nUlt := Max(nUlt, nY)
+		EndIf
+	Next nI
+	For nI := 1 To Len(aF)
+		If aF[nI] <= nUlt + 0.01
+			AAdd(aOut, aF[nI])
+		EndIf
+	Next nI
+
+Return aOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} PgOps
+Uma lista de indices de operacoes por pagina (em ordem). Os recortes C/E entram em todas as paginas para a pilha
+de recorte ficar correta; as demais operacoes so nas paginas onde aparecem.
+/*/
+Method PgOps() Class Conversor
+
+	Local aOps  := ::oLy:aOps
+	Local nPg   := Len(::aStart)
+	Local aOut  := Array(nPg)
+	Local nI    := 0
+	Local nP    := 0
+	Local aOp   := {}
+	Local cT    := ""
+	Local nS    := 0
+	Local nE    := 0
+	Local nY1   := 0
+	Local nY2   := 0
+	Local lVis  := .F.
+	Local nPs   := 0
+	Local nGp   := 0
+	Local nI0   := 0
+	Local nBase := Len(::oLy:aOps)
+	Local aOwn  := {}
+	Local nK    := 0
+	Local aRp   := Nil
+	Local nFx   := 0
+
+	JcHtmPgUn(::oLy, ::aStart, ::nPgW - ::nMl - ::nMr)
+	// position: fixed se repete em todas as paginas (como no Chrome): uma copia por pagina, na altura em que ela comeca
+	For nP := 1 To nPg
+		nI0 := Len(aOps)
+		For nI := 1 To Len(::oLy:aFixOps)
+			AAdd(aOps, AClone(::oLy:aFixOps[nI]))
+			AAdd(aOwn, nP)
+		Next nI
+		::oLy:ShiftOps(nI0 + 1, Len(aOps), 0, ::aStart[nP])
+		// thead repetido: fica logo acima do primeiro conteudo da folha (a pintura desce a folha pela altura dele)
+		aRp := ::aPgRp[nP][2]
+		If ValType(aRp) == "A"
+			nI0 := Len(aOps)
+			For nK := 1 To Len(aRp[4])
+				AAdd(aOps, AClone(aRp[4][nK]))
+				AAdd(aOwn, nP)
+			Next nK
+			::oLy:ShiftOps(nI0 + 1, Len(aOps), 0, (::aStart[nP] - aRp[6]) - aRp[1])
+		EndIf
+		// tfoot repetido: logo depois da ultima linha que coube na folha
+		aRp := ::aPgRp[nP][3]
+		If ValType(aRp) == "A" .And. nP < nPg
+			nI0 := Len(aOps)
+			For nK := 1 To Len(aRp[5])
+				AAdd(aOps, AClone(aRp[5][nK]))
+				AAdd(aOwn, nP)
+			Next nK
+			::oLy:ShiftOps(nI0 + 1, Len(aOps), 0, ::aStart[nP + 1] - aRp[3])
+		EndIf
+	Next nP
+	::oLy:aFixOps := {}
+	::aPgG := Array(nPg)
+	For nP := 1 To nPg
+		aOut[nP] := {{}, {}, {}, {}}
+		::aPgG[nP] := JsonObject():New()
+	Next nP
+	For nI := 1 To Len(aOps)
+		aOp := aOps[nI]
+		cT  := aOp[OP_TYP]
+		nGp := 0
+		If Len(aOp) >= 12
+			If ValType(aOp[12]) == "N"
+				nGp := aOp[12]
+			EndIf
+		EndIf
+		// folha dona da operacao, quando ela e copia por folha (0 = operacao comum)
+		nFx := 0
+		If nI > nBase
+			nFx := aOwn[nI - nBase]
+		EndIf
+		If cT == "C" .Or. cT == "E"
+			For nP := 1 To nPg
+				If nFx > 0 .And. .Not. (nP == nFx)
+					Loop
+				EndIf
+				If nGp > 0
+					// recorte de dentro de um grupo de opacidade: vale so nas listas do grupo
+					::GAdd(aOut, nP, nGp, 0, nI)
+				Else
+					AAdd(aOut[nP][1], nI)
+					AAdd(aOut[nP][2], nI)
+					AAdd(aOut[nP][3], nI)
+					AAdd(aOut[nP][4], nI)
+				EndIf
+			Next nP
+		Else
+			// passada de desenho: 1 fundos, 2 imagens, 3 bordas, 4 texto (e F/J, fundo e imagem que ficam sobre as bordas)
+			nPs := 0
+			If cT == "R" .Or. cT == "G"
+				nPs := 1
+			ElseIf cT == "I" .Or. cT == "Z"
+				nPs := 2
+			ElseIf cT == "L" .Or. cT == "Q"
+				nPs := 3
+			ElseIf cT == "T" .Or. cT == "F" .Or. cT == "J"
+				nPs := 4
+			EndIf
+			If nPs > 0
+				If cT == "T"
+					nY1 := aOp[OP_Y]
+					nY2 := aOp[OP_Y]
+				ElseIf cT == "L"
+					nY1 := Min(aOp[OP_Y], aOp[5])
+					nY2 := Max(aOp[OP_Y], aOp[5])
+				Else
+					nY1 := aOp[OP_Y]
+					nY2 := aOp[OP_Y] + aOp[5]
+				EndIf
+				For nP := 1 To nPg
+					If nFx > 0 .And. .Not. (nP == nFx)
+						Loop
+					EndIf
+					nS := ::aStart[nP]
+					nE := 99999999
+					If nP < nPg
+						nE := ::aStart[nP + 1]
+					EndIf
+					If nFx == 0 .And. nS > (nY2 + 1)
+						Exit
+					EndIf
+					If nFx > 0
+						lVis := .T.
+					ElseIf cT == "T"
+						lVis := (nY1 > nS .And. nY1 <= nE)
+					ElseIf cT == "L"
+						lVis := (nY2 >= nS - 0.01 .And. nY1 <= nE + 0.01)
+					Else
+						lVis := (nY2 > nS .And. nY1 < nE)
+					EndIf
+					If lVis
+						If nGp > 0
+							::GAdd(aOut, nP, nGp, nPs, nI)
+						Else
+							AAdd(aOut[nP][nPs], nI)
+						EndIf
+					EndIf
+				Next nP
+			EndIf
+		EndIf
+	Next nI
+	// recortes (C ... E) que nao envolvem nenhuma operacao da passada nao precisam ser emitidos
+	For nP := 1 To nPg
+		For nPs := 1 To 4
+			aOut[nP][nPs] := JcHtmPtPd(aOut[nP][nPs], aOps)
+		Next nPs
+		For nI := 1 To Len(::aPgG[nP]:GetNames())
+			aOp := ::aPgG[nP][::aPgG[nP]:GetNames()[nI]]
+			For nPs := 1 To 4
+				aOp[nPs] := JcHtmPtPd(aOp[nPs], aOps)
+			Next nPs
+		Next nI
+	Next nP
+
+Return aOut
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} GAdd
+Inclui a operacao nI na passada nPs do grupo de opacidade nG da pagina nP (nPs = 0: recorte, vale nas quatro). Na primeira
+operacao visivel do grupo registra o grupo (entrada negativa) na lista do grupo pai, ou na passada 4 da pagina, da raiz
+para a folha da cadeia de grupos.
+/*/
+Method GAdd( aOut, nP, nG, nPs, nI ) Class Conversor
+
+	Local aGrp   := ::oLy:aGrp
+	Local aChain := {}
+	Local nC     := nG
+	Local nK     := 0
+	Local cKey   := ""
+	Local cPar   := ""
+	Local aEnt   := Nil
+	Local oG     := ::aPgG[nP]
+
+	If nPs == 0
+		cKey := cValToChar(nG)
+		If .Not. oG:hasProperty(cKey)
+			oG[cKey] := {{}, {}, {}, {}, .F.}
+		EndIf
+		AAdd(oG[cKey][1], nI)
+		AAdd(oG[cKey][2], nI)
+		AAdd(oG[cKey][3], nI)
+		AAdd(oG[cKey][4], nI)
+		Return Nil
+	EndIf
+	While nC > 0
+		AAdd(aChain, nC)
+		nC := aGrp[nC][2]
+	EndDo
+	// aChain: folha ... raiz; registra da raiz para a folha
+	For nK := Len(aChain) To 1 Step -1
+		cKey := cValToChar(aChain[nK])
+		If .Not. oG:hasProperty(cKey)
+			oG[cKey] := {{}, {}, {}, {}, .F.}
+		EndIf
+		aEnt := oG[cKey]
+		If .Not. aEnt[5]
+			aEnt[5] := .T.
+			If nK == Len(aChain)
+				AAdd(aOut[nP][4], -aChain[nK])
+			Else
+				cPar := cValToChar(aChain[nK + 1])
+				AAdd(oG[cPar][4], -aChain[nK])
+			EndIf
+		EndIf
+	Next nK
+	AAdd(oG[cValToChar(nG)][nPs], nI)
+
+Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPtPd
+Remove da lista os pares de recorte C ... E sem nenhuma operacao entre eles (recortes aninhados vazios caem juntos).
+/*/
+Static Function JcHtmPtPd(aLst, aOps)
+
+	Local aNew := {}
+	Local nI   := 0
+	Local nL   := 0
+	Local cT   := ""
+
+	For nI := 1 To Len(aLst)
+		If aLst[nI] < 0
+			AAdd(aNew, aLst[nI])
+			Loop
+		EndIf
+		cT := aOps[aLst[nI]][OP_TYP]
+		nL := Len(aNew)
+		If cT == "E" .And. nL > 0
+			If aNew[nL] > 0
+				If aOps[aNew[nL]][OP_TYP] == "C"
+					ASize(aNew, nL - 1)
+					Loop
+				EndIf
+			EndIf
+		EndIf
+		AAdd(aNew, aLst[nI])
+	Next nI
+
+Return aNew
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} PintaPg2
+Pinta uma pagina no gerador de PDF proprio (PdfOut): fundos e degrades, imagens, bordas, texto, nesta ordem. Um recorte
+da area da pagina corta o que passa da quebra; blocos com overflow (operacoes C ... E) recortam o que desenham. O recorte
+fica aberto enquanto as operacoes seguintes tiverem o mesmo conjunto de recortes.
+/*/
+Method PintaPg2( oPdf, nP ) Class Conversor
+
+	Local nS    := ::aStart[nP]
+	Local nTop  := ::nMt
+	Local nHc   := ::nPgH - ::nMt - ::nMb
+	Local nOy   := 0
+
+	If nP == 1
+		nTop := ::nMt1
+		nHc  := ::nPgH - ::nMt1 - ::nMb1
+	EndIf
+	nOy := nTop - nS + ::aPgRp[nP][1]
+
+	If ::oLy:lDark
+		oPdf:FillRect(0, 0, ::nPgW, ::nPgH, 1184274, Nil, Nil)
+	EndIf
+	// o Chrome pinta o fundo do documento so na area da pagina, dentro das margens do @page
+	If ::oLy:nCanvas >= 0
+		oPdf:FillRect(::nMl, nTop, ::nPgW - ::nMl - ::nMr, nHc, ::oLy:nCanvas, Nil, Nil)
+	EndIf
+	oPdf:ClipBegin({{0, nTop, ::nPgW, nHc, Nil}})
+	::PaintOps(oPdf, ::aPgOps[nP], ::nMl, nOy, nP)
+	oPdf:ClipEnd(1)
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} PaintOps
+Pinta as quatro passadas de uma lista de operacoes (pagina ou grupo de opacidade). Uma entrada negativa e um grupo
+de transparencia (-numero): e pintado inteiro num formulario e misturado com a opacidade do grupo.
+/*/
+Method PaintOps( oPdf, aLst4, nOx, nOy, nP ) Class Conversor
+
+	Local aOps  := ::oLy:aOps
+	Local nPass := 0
+	Local nIx   := 0
+	Local aOp   := {}
+	Local cT    := ""
+	Local aClip := {}
+	Local aRad  := Nil
+	Local nAl   := Nil
+	Local nWs   := 0
+	Local aLst  := {}
+	Local nK    := 0
+	Local nRot  := 0
+	Local aIds  := {}
+	Local aOpen := {}
+	Local oClC  := JsonObject():New()
+	Local cClip := ""
+	Local cIk   := ""
+	Local nCk   := 0
+	Local nFm   := 0
+	Local nGr   := 0
+
+	For nPass := 1 To 4
+		aClip := {}
+		aIds  := {}
+		aOpen := {}
+		aLst  := aLst4[nPass]
+		For nK := 1 To Len(aLst)
+			nIx := aLst[nK]
+			If nIx < 0
+				cT := "#"
+			Else
+				aOp := aOps[nIx]
+				cT  := aOp[OP_TYP]
+			EndIf
+			If cT == "C"
+				AAdd(aClip, {nOx + aOp[OP_X], nOy + aOp[OP_Y], aOp[4], aOp[5], aOp[6]})
+				AAdd(aIds, aLst[nK])
+				Loop
+			ElseIf cT == "E"
+				If Len(aClip) > 0
+					ASize(aClip, Len(aClip) - 1)
+					ASize(aIds, Len(aIds) - 1)
+				EndIf
+				Loop
+			EndIf
+			// o recorte fica aberto enquanto as operacoes seguintes tiverem o mesmo conjunto de recortes
+			If .Not. JcHtmPtEq(aIds, aOpen)
+				If Len(aOpen) > 0
+					oPdf:ClipEnd(Len(aOpen))
+				EndIf
+				aOpen := {}
+				If Len(aClip) > 0
+					// o texto de cada recorte e montado uma vez por pagina (as quatro passadas repetem os mesmos recortes)
+					cClip := ""
+					For nCk := 1 To Len(aClip)
+						cIk := cValToChar(aIds[nCk])
+						If .Not. oClC:hasProperty(cIk)
+							oClC[cIk] := oPdf:ClipOne(aClip[nCk])
+						EndIf
+						cClip += oClC[cIk]
+						AAdd(aOpen, aIds[nCk])
+					Next nCk
+					oPdf:Cmd(cClip)
+				EndIf
+			EndIf
+			If cT == "#"
+				nGr := -nIx
+				oPdf:BeginForm()
+				::PaintOps(oPdf, ::aPgG[nP][cValToChar(nGr)], nOx, nOy, nP)
+				nFm := oPdf:EndForm()
+				oPdf:DrawForm(nFm, ::oLy:aGrp[nGr][1])
+			ElseIf cT == "T"
+				nWs  := 0
+				nRot := 0
+				If Len(aOp) >= 10
+					If ValType(aOp[10]) == "N"
+						nWs := aOp[10]
+					EndIf
+				EndIf
+				If Len(aOp) >= 11
+					If ValType(aOp[11]) == "N"
+						nRot := aOp[11]
+					EndIf
+				EndIf
+				oPdf:Text(nOx + aOp[OP_X], nOy + aOp[OP_Y], aOp[4], aOp[5], aOp[6], aOp[7], aOp[8], aOp[9], nWs, nRot)
+			ElseIf cT == "L"
+				oPdf:Line(nOx + aOp[OP_X], nOy + aOp[OP_Y], nOx + aOp[4], nOy + aOp[5], aOp[6], aOp[7], aOp[8])
+			ElseIf cT == "R" .Or. cT == "F"
+				aRad := Nil
+				nAl  := Nil
+				If Len(aOp) >= 7
+					aRad := aOp[7]
+				EndIf
+				If Len(aOp) >= 8
+					If ValType(aOp[8]) == "N"
+						nAl := aOp[8]
+					EndIf
+				EndIf
+				oPdf:FillRect(nOx + aOp[OP_X], nOy + aOp[OP_Y], aOp[4], aOp[5], aOp[6], aRad, nAl)
+			ElseIf cT == "G"
+				oPdf:Gradient(nOx + aOp[OP_X], nOy + aOp[OP_Y], aOp[4], aOp[5], aOp[6], aOp[7])
+			ElseIf cT == "I" .Or. cT == "J"
+				oPdf:Image(nOx + aOp[OP_X], nOy + aOp[OP_Y], aOp[4], aOp[5], aOp[6])
+			ElseIf cT == "Z"
+				oPdf:QrCode(nOx + aOp[OP_X], nOy + aOp[OP_Y], aOp[4], aOp[5], aOp[6])
+			ElseIf cT == "Q"
+				oPdf:RoundStroke(nOx + aOp[OP_X], nOy + aOp[OP_Y], aOp[4], aOp[5], aOp[6], aOp[7], aOp[8], aOp[9])
+			EndIf
+		Next nK
+		If Len(aOpen) > 0
+			oPdf:ClipEnd(Len(aOpen))
+		EndIf
+	Next nPass
+
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPtEq
+Os dois conjuntos de indices de recorte sao iguais (mesma ordem)?
+/*/
+Static Function JcHtmPtEq(aA, aB)
+
+	Local nI := 0
+
+	If Len(aA) <> Len(aB)
+		Return .F.
+	EndIf
+	For nI := 1 To Len(aA)
+		If aA[nI] <> aB[nI]
+			Return .F.
+		EndIf
+	Next nI
+
+Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Pinta2
+Gera o PDF com o gerador proprio (PdfOut): sem FWMsPrinter, rapido e independente do servidor.
+/*/
+Method Pinta2( cDir, cNome ) Class Conversor
+
+	Local oPdf := PdfOut():New(::oMet)
+	Local nP   := 0
+	Local lOk  := .F.
+
+	::aPgOps := ::PgOps()
+	For nP := 1 To Len(::aStart)
+		oPdf:NewPage(::nPgW, ::nPgH)
+		::PintaPg2(oPdf, nP)
+	Next nP
+	lOk := oPdf:Save(cDir + cNome + ".pdf")
+
+Return lOk
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPtMg
+Margem de pagina como o Chrome usa: {pixels inteiros, origem em pontos}.
+/*/
+Static Function JcHtmPtMg(nM)
+
+	Local nPx := Int((nM / 0.75) + 0.001)
+
+	// margem padrao do Chrome (1 cm): 37 px com origem em 28 pt
+	If Abs(nM - 28.35) < 0.001
+		Return {37, 28}
+	EndIf
+
+Return {nPx, Int((nPx * 0.75) + 0.001)}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmPtImg
+Arquivo de imagem para o SayBitmap: grava data:image em arquivo temporario; devolve "" se nao houver imagem valida.
+/*/
+Static Function JcHtmPtImg(cSrc)
+
+	Local nP   := 0
+	Local cExt := "png"
+	Local cB64 := ""
+	Local cBin := ""
+	Local cArq := ""
+	Local nH   := 0
+
+	If Left(cSrc, 3) == "FLT"
+		cSrc := SubStr(cSrc, 6)
+	EndIf
+
+	If Left(cSrc, 5) == "data:"
+		nP := At("base64,", cSrc)
+		If nP == 0
+			Return ""
+		EndIf
+		If "jpeg" $ Left(cSrc, nP) .Or. "jpg" $ Left(cSrc, nP)
+			cExt := "jpg"
+		ElseIf "bmp" $ Left(cSrc, nP)
+			cExt := "bmp"
+		EndIf
+		cB64 := SubStr(cSrc, nP + 7)
+		cBin := Decode64(cB64)
+		cArq := "\spool\jchtimg_" + cValToChar(ThreadId()) + "_" + cValToChar(Int(Seconds() * 1000)) + "." + cExt
+		nH := FCreate(cArq)
+		If nH < 0
+			Return ""
+		EndIf
+		FWrite(nH, cBin)
+		FClose(nH)
+		Return cArq
+	EndIf
+	If File(cSrc)
+		Return cSrc
+	EndIf
+
+Return ""
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Pinta
+Gera o PDF com o FWMsPrinter (resolucao 72, sem margens proprias: as margens da pagina sao aplicadas aqui).
+/*/
+Method Pinta( cDir, cNome ) Class Conversor
+
+	Local oPrn := Nil
+	Local nP   := 0
+
+	MakeDir("\spool\")
+	oPrn := FWMSPrinter():New(cNome, IMP_PDF, .F., cDir, .T.)
+	oPrn:lServer  := .T.
+	oPrn:cPathPDF := cDir
+	oPrn:SetResolution(72)
+	If ::lLand
+		oPrn:SetLandscape()
+	Else
+		oPrn:SetPortrait()
+	EndIf
+	oPrn:SetPaperSize(::nPaper)
+	oPrn:SetMargin(0, 0, 0, 0)
+	For nP := 1 To Len(::aStart)
+		oPrn:StartPage()
+		::PintaPg(oPrn, nP)
+		oPrn:EndPage()
+	Next nP
+	oPrn:Print()
+
+Return .T.

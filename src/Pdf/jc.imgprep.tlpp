@@ -1,0 +1,616 @@
+/*
+	Html2PDF (ADVPL/TLPP) - conversor de HTML e CSS para PDF 100% em ADVPL/TLPP, sem navegador.
+	Copyright (c) 2026 Julio | juliocbarros339@gmail.com
+	Licenca: MIT com Commons Clause (veja o arquivo LICENSE): uso livre, proibido vender.
+*/
+#include "tlpp-core.th"
+#include "TOTVS.CH"
+
+namespace jc.h2p
+
+/*
+	PREPARO DE IMAGENS (jc.h2p): o motor desenha direto JPEG, PNG sem transparencia e BMP pequeno (os dados vao ao PDF sem
+	decodificar). Os outros casos (PNG com transparencia, BMP grande, GIF, PNG entrelacado/16 bits/com tRNS, JPEG CMYK) seriam
+	decodificados pixel a pixel em ADVPL (~23 us por pixel: um logo 5001 x 600 levava ~70 s). Aqui a decodificacao e entregue ao
+	motor nativo do Protheus: JCH2PFW (FWMsPrinter) gera um PDF de uma pagina com a imagem; deste PDF sao lidos os fluxos ja
+	prontos (cor e mascara de transparencia) e gravados num arquivo de cache .jci, que o PdfOut embute sem custo. O cache vale
+	para as proximas conversoes (so a primeira vez paga ~6 s no pior caso).
+
+	Arquivo .jci: linha de cabecalho "JCI1|largura|altura|espaco de cor|bytes da cor|bytes da mascara|extra da cor|extra da mascara"
+	terminada em LF, seguida dos bytes da cor e dos bytes da mascara.
+*/
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} ImgPrep
+Decide se uma imagem pode ir direto ao PDF e, se nao, prepara o arquivo .jci com o motor nativo.
+@author Julio | juliocbarros339@gmail.com
+@since 03/12/2026
+/*/
+Class ImgPrep
+
+	Public Data cDir   As Character
+	Public Data nLimA  As Numeric
+	Public Data nLimB  As Numeric
+	Public Data nPrep  As Numeric
+	Public Data cErro  As Character
+
+	Public Method New( cDir ) Constructor
+	Public Method Sniff( cH ) As Array
+	Public Method Arquivo( cArq, cId ) As Character
+	Public Method Prepara( cArq, cId ) As Character
+	Public Method Le( cJci ) As Array
+	Public Method Dim( cJci ) As Array
+
+EndClass
+
+Method New( cDir ) Class ImgPrep
+
+	::cDir  := cDir
+	::nLimA := 160000
+	::nLimB := 400000
+	If FindFunction("U_JCH2PFW")
+		// com o motor nativo disponivel ele e mais rapido que o laco em ADVPL ja em imagens pequenas
+		::nLimA := 20000
+		::nLimB := 100000
+	EndIf
+	::nPrep := 0
+	::cErro := ""
+
+Return Self
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Sniff
+Examina o inicio do arquivo (ate ~70 KB): {formato, largura, altura, vai direto ao PDF?}.
+/*/
+Method Sniff( cH ) Class ImgPrep
+
+	Local aR   := {"?", 0, 0, .F.}
+	Local nPos := 3
+	Local nMk  := 0
+	Local nNf  := 0
+	Local nBd  := 0
+	Local nCt  := 0
+	Local nEnt  := 0
+	Local nT   := 0
+	Local nD   := 0
+	Local nW   := 0
+	Local nH   := 0
+	Local nBp  := 0
+	Local nCm  := 0
+	Local lTr  := .F.
+	Local nPx  := 0
+	Local nLm  := ::nLimA
+	Local nLb  := ::nLimB
+
+	If Len(cH) < 26
+		Return aR
+	EndIf
+	If Asc(SubStr(cH, 1, 1)) == 255 .And. Asc(SubStr(cH, 2, 1)) == 216
+		aR[1] := "jpg"
+		While nPos < Len(cH) - 9
+			If Asc(SubStr(cH, nPos, 1)) <> 255
+				nPos++
+				Loop
+			EndIf
+			nMk := Asc(SubStr(cH, nPos + 1, 1))
+			If nMk == 255
+				nPos++
+				Loop
+			EndIf
+			If nMk >= 192 .And. nMk <= 207 .And. nMk <> 196 .And. nMk <> 200 .And. nMk <> 204
+				nNf   := Asc(SubStr(cH, nPos + 9, 1))
+				aR[2] := JcHtmIpBe(cH, nPos + 7, 2)
+				aR[3] := JcHtmIpBe(cH, nPos + 5, 2)
+				// JPEG base ou progressivo com 1 ou 3 componentes vai direto (DCTDecode); CMYK e aritmetico passam pelo motor nativo
+				aR[4] := (nMk <= 194 .And. (nNf == 1 .Or. nNf == 3))
+				Exit
+			EndIf
+			If nMk == 216 .Or. nMk == 217 .Or. (nMk >= 208 .And. nMk <= 215)
+				nPos += 2
+				Loop
+			EndIf
+			nPos += 2 + JcHtmIpBe(cH, nPos + 2, 2)
+		EndDo
+	ElseIf SubStr(cH, 2, 3) == "PNG"
+		aR[1] := "png"
+		nW    := JcHtmIpBe(cH, 17, 4)
+		nH    := JcHtmIpBe(cH, 21, 4)
+		aR[2] := nW
+		aR[3] := nH
+		nBd   := Val(cValToChar(Asc(SubStr(cH, 25, 1))))
+		nCt   := Val(cValToChar(Asc(SubStr(cH, 26, 1))))
+		nEnt   := Val(cValToChar(Asc(SubStr(cH, 29, 1))))
+		nT    := At("tRNS", cH)
+		nD    := At("IDAT", cH)
+		lTr := .F.
+		If nT > 0
+			If nD == 0 .Or. nT < nD
+				lTr := .T.
+			EndIf
+		EndIf
+		If lTr
+			Return aR
+		EndIf
+		If nEnt > 0
+			Return aR
+		EndIf
+		nPx := nW * nH
+		If nCt == 4 .Or. nCt == 6
+			If nBd == 8 .And. nPx <= nLm
+				aR[4] := .T.
+			EndIf
+		ElseIf nCt == 0 .Or. nCt == 2 .Or. nCt == 3
+			// 16 bits (cinza ou RGB) tambem vai direto: o PDF le /BitsPerComponent 16 (o motor nativo erra o cinza de 16 bits)
+			If nBd <= 8 .Or. (nBd == 16 .And. nCt <> 3)
+				aR[4] := .T.
+			EndIf
+		EndIf
+	ElseIf Left(cH, 2) == "BM"
+		aR[1] := "bmp"
+		nW  := JcHtmIpLe(cH, 19, 4)
+		nH  := Abs(JcHtmIpLe(cH, 23, 4))
+		nBp := JcHtmIpLe(cH, 29, 2)
+		nCm := JcHtmIpLe(cH, 31, 4)
+		aR[2] := nW
+		aR[3] := nH
+		aR[4] := ((nCm == 0 .Or. nCm == 3) .And. (nBp == 1 .Or. nBp == 4 .Or. nBp == 8 .Or. nBp == 24 .Or. nBp == 32) .And. nW * nH <= nLb)
+	ElseIf Left(cH, 3) == "GIF"
+		aR[1] := "gif"
+		aR[2] := JcHtmIpLe(cH, 7, 2)
+		aR[3] := JcHtmIpLe(cH, 9, 2)
+	EndIf
+
+Return aR
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Arquivo
+Caminho a usar no <img>: o proprio arquivo se ele vai direto ao PDF; senao o .jci preparado (cId identifica a imagem no cache).
+Se nao der para preparar, devolve o arquivo original (o PdfOut pula o que nao entende).
+/*/
+Method Arquivo( cArq, cId ) Class ImgPrep
+
+	Local nH   := FOpen(cArq, 0)
+	Local nTot := 0
+	Local cHd  := ""
+	Local aSn   := {}
+	Local cJci := ""
+
+	If nH < 0
+		Return cArq
+	EndIf
+	nTot := FSeek(nH, 0, 2)
+	FSeek(nH, 0, 0)
+	cHd := Space(Min(nTot, 70000))
+	FRead(nH, @cHd, Len(cHd))
+	FClose(nH)
+	aSn := ::Sniff(cHd)
+	If aSn[4]
+		Return cArq
+	EndIf
+	cJci := ::Prepara(cArq, cId)
+	If Len(cJci) == 0
+		Return cArq
+	EndIf
+
+Return cJci
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Prepara
+Gera (ou acha no cache) o .jci da imagem usando o motor nativo; "" se nao deu.
+/*/
+Method Prepara( cArq, cId ) Class ImgPrep
+
+	Local cJci  := ::cDir + cId + ".jci"
+	Local cSep  := Right(::cDir, 1)
+	Local cTmpD := ::cDir + "tmp" + cSep
+	Local cNome := "jcfw" + cValToChar(ThreadId())
+	Local cPdfF := cTmpD + cNome + ".pdf"
+	Local bB    := Nil
+	Local cErro := ""
+	Local nH    := 0
+	Local cPdf  := ""
+	Local aD    := Nil
+	Local cCont := ""
+	Local cTmpJ := ""
+
+	If File(cJci)
+		Return cJci
+	EndIf
+	If File(::cDir + Upper(cId) + ".JCI")
+		Return ::cDir + Upper(cId) + ".JCI"
+	EndIf
+	If .Not. FindFunction("U_JCH2PFW")
+		::cErro := "JCH2PFW nao compilada"
+		Return ""
+	EndIf
+	MakeDir(::cDir)
+	MakeDir(cTmpD)
+	fErase(cPdfF)
+	bB    := &("{|a, b, c| U_JCH2PFW(a, b, c)}")
+	cErro := Eval(bB, cArq, cTmpD, cNome)
+	If .Not. Empty(cErro) .Or. .Not. File(cPdfF)
+		::cErro := "FWMsPrinter: " + cErro
+		fErase(cPdfF)
+		Return ""
+	EndIf
+	nH := FOpen(cPdfF, 0)
+	If nH < 0
+		Return ""
+	EndIf
+	cPdf := Space(FSeek(nH, 0, 2))
+	FSeek(nH, 0, 0)
+	FRead(nH, @cPdf, Len(cPdf))
+	FClose(nH)
+	fErase(cPdfF)
+	aD := JcHtmIpPdf(cPdf)
+	If .Not. (ValType(aD) == "A")
+		::cErro := "imagem nao encontrada no PDF do motor nativo: " + cValToChar(aD)
+		Return ""
+	EndIf
+	cCont := "JCI1|" + cValToChar(aD[1]) + "|" + cValToChar(aD[2]) + "|" + aD[3] + "|" + cValToChar(Len(aD[5])) + "|" + cValToChar(Len(aD[7])) + "|" + aD[4] + "|" + aD[6] + Chr(10) + aD[5] + aD[7]
+	cTmpJ := cTmpD + cNome + ".jci"
+	nH := FCreate(cTmpJ)
+	If nH < 0
+		Return ""
+	EndIf
+	FWrite(nH, cCont)
+	FClose(nH)
+	fErase(cJci)
+	FRename(cTmpJ, cJci)
+	If .Not. File(cJci)
+		fErase(cTmpJ)
+		Return ""
+	EndIf
+	::nPrep++
+
+Return cJci
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Le
+Le um .jci e devolve a descricao da imagem para o PdfOut: {tipo, largura, altura, espaco de cor, extra, cor [, mascara, extra da mascara]}.
+/*/
+Method Le( cJci ) Class ImgPrep
+
+	Local nH   := FOpen(cJci, 0)
+	Local cAll := ""
+	Local nP   := 0
+	Local aT   := {}
+	Local nLc  := 0
+	Local nLa  := 0
+	Local cC   := ""
+	Local cA   := ""
+
+	If nH < 0
+		Return Nil
+	EndIf
+	cAll := Space(FSeek(nH, 0, 2))
+	FSeek(nH, 0, 0)
+	FRead(nH, @cAll, Len(cAll))
+	FClose(nH)
+	nP := At(Chr(10), cAll)
+	If nP == 0 .Or. .Not. (Left(cAll, 5) == "JCI1|")
+		Return Nil
+	EndIf
+	aT := StrTokArr2(Left(cAll, nP - 1), "|")
+	If Len(aT) < 7
+		Return Nil
+	EndIf
+	nLc := Val(aT[5])
+	nLa := Val(aT[6])
+	cC  := SubStr(cAll, nP + 1, nLc)
+	If nLa > 0
+		cA := SubStr(cAll, nP + 1 + nLc, nLa)
+		Return {"pnga", Val(aT[2]), Val(aT[3]), aT[4], aT[7], cC, cA, JcHtmIpEx(aT, 8)}
+	EndIf
+
+Return {"png", Val(aT[2]), Val(aT[3]), aT[4], aT[7], cC}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} Dim
+Largura e altura (px) de um .jci: {w, h} ou Nil.
+/*/
+Method Dim( cJci ) Class ImgPrep
+
+	Local nH   := FOpen(cJci, 0)
+	Local cHd  := ""
+	Local nP   := 0
+	Local aT   := {}
+
+	If nH < 0
+		Return Nil
+	EndIf
+	cHd := Space(Min(FSeek(nH, 0, 2), 600))
+	FSeek(nH, 0, 0)
+	FRead(nH, @cHd, Len(cHd))
+	FClose(nH)
+	nP := At(Chr(10), cHd)
+	If nP == 0 .Or. .Not. (Left(cHd, 5) == "JCI1|")
+		Return Nil
+	EndIf
+	aT := StrTokArr2(Left(cHd, nP - 1), "|")
+	If Len(aT) < 3
+		Return Nil
+	EndIf
+
+Return {Val(aT[2]), Val(aT[3])}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmIpEx
+Campo nI do cabecalho do .jci ("" se nao existir).
+/*/
+Static Function JcHtmIpEx(aT, nI)
+
+	If Len(aT) >= nI
+		Return aT[nI]
+	EndIf
+
+Return ""
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmIpBe
+Inteiro big-endian de nN bytes em cB na posicao nP (1 base).
+/*/
+Static Function JcHtmIpBe(cB As Character, nP As Numeric, nN As Numeric) As Numeric
+
+	Local nV := 0
+	Local nI := 0
+
+	For nI := 0 To nN - 1
+		nV := (nV * 256) + Asc(SubStr(cB, nP + nI, 1))
+	Next nI
+
+Return nV
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmIpLe
+Inteiro little-endian de nN bytes em cB na posicao nP (1 base), com sinal em 4 bytes.
+/*/
+Static Function JcHtmIpLe(cB As Character, nP As Numeric, nN As Numeric) As Numeric
+
+	Local nV := 0
+	Local nI := 0
+
+	For nI := nN - 1 To 0 Step -1
+		nV := (nV * 256) + Asc(SubStr(cB, nP + nI, 1))
+	Next nI
+	If nN == 4 .And. nV >= 2147483648
+		nV -= 4294967296
+	EndIf
+
+Return nV
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmIpKy
+Valor de uma chave do dicionario de um objeto PDF: "/Chave valor", "/Chave [ ... ]", "/Chave << ... >>" ou "/Chave n 0 R".
+Devolve "" se nao existir.
+/*/
+Static Function JcHtmIpKy(cD, cKey)
+
+	Local nP   := 0
+	Local nQ   := 0
+	Local nIni := 0
+	Local nDp  := 0
+	Local cC   := ""
+	Local cV   := ""
+	Local cAb  := ""
+	Local cFe  := ""
+
+	nP := At(cKey, cD)
+	While nP > 0
+		cC := SubStr(cD, nP + Len(cKey), 1)
+		If cC == " " .Or. cC == Chr(10) .Or. cC == Chr(13)
+			Exit
+		EndIf
+		nP := At(cKey, cD, nP + 1)
+	EndDo
+	If nP == 0
+		Return ""
+	EndIf
+	nIni := nP + Len(cKey)
+	While nIni <= Len(cD) .And. (SubStr(cD, nIni, 1) == " " .Or. SubStr(cD, nIni, 1) == Chr(10) .Or. SubStr(cD, nIni, 1) == Chr(13))
+		nIni++
+	EndDo
+	cC := SubStr(cD, nIni, 1)
+	If cC == "["
+		cAb := "["
+		cFe := "]"
+	ElseIf SubStr(cD, nIni, 2) == "<<"
+		cAb := "<<"
+		cFe := ">>"
+	EndIf
+	If Len(cAb) > 0
+		nDp := 0
+		nQ  := nIni
+		While nQ <= Len(cD)
+			If SubStr(cD, nQ, Len(cAb)) == cAb
+				nDp++
+				nQ += Len(cAb)
+			ElseIf SubStr(cD, nQ, Len(cFe)) == cFe
+				nDp--
+				nQ += Len(cFe)
+				If nDp == 0
+					Exit
+				EndIf
+			Else
+				nQ++
+			EndIf
+		EndDo
+		Return JcHtmIpFl(SubStr(cD, nIni, nQ - nIni))
+	EndIf
+	nQ := nIni
+	While nQ <= Len(cD) .And. .Not. (SubStr(cD, nQ, 1) == " " .Or. SubStr(cD, nQ, 1) == Chr(10) .Or. SubStr(cD, nQ, 1) == Chr(13))
+		nQ++
+	EndDo
+	cV := SubStr(cD, nIni, nQ - nIni)
+	// referencia indireta "n 0 R"
+	If Val(cV) > 0 .And. SubStr(cD, nQ, 5) == " 0 R" + Chr(10)
+		cV += " 0 R"
+	ElseIf Val(cV) > 0 .And. SubStr(cD, nQ, 4) == " 0 R"
+		cV += " 0 R"
+	EndIf
+
+Return cV
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmIpFl
+Texto numa linha so (quebras de linha viram espaco, sem '|').
+/*/
+Static Function JcHtmIpFl(cT)
+
+	cT := StrTran(StrTran(StrTran(cT, Chr(13), " "), Chr(10), " "), "|", " ")
+
+Return cT
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmIpOb
+Objeto nObj do PDF: {texto do dicionario, bytes do fluxo} (fluxo "" se nao houver) ou Nil.
+/*/
+Static Function JcHtmIpOb(cPdf, nObj)
+
+	Local cK   := Chr(10) + cValToChar(nObj) + " 0 obj"
+	Local nP   := At(cK, cPdf)
+	Local nS   := 0
+	Local nE   := 0
+	Local nD   := 0
+	Local cDic := ""
+	Local cLn  := ""
+	Local nLen := 0
+	Local nR   := 0
+	Local nQ   := 0
+
+	If nP == 0
+		Return Nil
+	EndIf
+	nP += Len(cK)
+	nE := At("endobj", cPdf, nP)
+	nS := At("stream", cPdf, nP)
+	If nS == 0 .Or. (nE > 0 .And. nS > nE)
+		Return {SubStr(cPdf, nP, Max(nE - nP, 0)), ""}
+	EndIf
+	cDic := SubStr(cPdf, nP, nS - nP)
+	nD   := nS + 6
+	If SubStr(cPdf, nD, 2) == Chr(13) + Chr(10)
+		nD += 2
+	ElseIf SubStr(cPdf, nD, 1) == Chr(10)
+		nD += 1
+	EndIf
+	cLn := JcHtmIpKy(cDic, "/Length")
+	If " 0 R" $ cLn
+		nR := Val(cLn)
+		nQ := At(Chr(10) + cValToChar(nR) + " 0 obj", cPdf)
+		If nQ > 0
+			nQ += Len(cValToChar(nR)) + 7
+			// o tamanho vem na linha seguinte a "n 0 obj": o Val nao pula a quebra de linha
+			While SubStr(cPdf, nQ, 1) == " " .Or. SubStr(cPdf, nQ, 1) == Chr(10) .Or. SubStr(cPdf, nQ, 1) == Chr(13)
+				nQ++
+			EndDo
+			nLen := Val(SubStr(cPdf, nQ, 14))
+		EndIf
+	Else
+		nLen := Val(cLn)
+	EndIf
+	If nLen <= 0
+		Return Nil
+	EndIf
+
+Return {cDic, SubStr(cPdf, nD, nLen)}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmIpIm
+Descricao de um objeto imagem do PDF: {espaco de cor, extra do dicionario, bytes do fluxo ja comprimidos}.
+Fluxo sem filtro e comprimido aqui (Flate).
+/*/
+Static Function JcHtmIpIm(aOb, cCsDef)
+
+	Local cDic := aOb[1]
+	Local cFl  := JcHtmIpKy(cDic, "/Filter")
+	Local cDp  := JcHtmIpKy(cDic, "/DecodeParms")
+	Local cDc  := JcHtmIpKy(cDic, "/Decode")
+	Local cBp  := JcHtmIpKy(cDic, "/BitsPerComponent")
+	Local cCs  := JcHtmIpKy(cDic, "/ColorSpace")
+	Local cEx  := ""
+	Local cDt  := aOb[2]
+	Local cZ   := ""
+	Local nZ   := 0
+
+	If Len(cCs) == 0
+		cCs := cCsDef
+	EndIf
+	If Len(cBp) == 0
+		cBp := "8"
+	EndIf
+	If Len(cFl) == 0
+		// fluxo cru: comprime com Flate
+		If Compress(@cZ, @nZ, cDt, Len(cDt)) .And. Len(cZ) > 2 .And. Asc(Left(cZ, 1)) == 120
+			cDt := cZ
+			cFl := "/FlateDecode"
+		EndIf
+	EndIf
+	If Len(cFl) > 0
+		cEx := "/Filter " + cFl
+		If Len(cDp) > 0
+			cEx += " /DecodeParms " + cDp
+		EndIf
+	EndIf
+	cEx += " /BitsPerComponent " + cBp
+	If Len(cDc) > 0
+		cEx += " /Decode " + cDc
+	EndIf
+
+Return {cCs, cEx, cDt}
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmIpPdf
+Acha a primeira imagem do PDF gerado pelo motor nativo e devolve
+{largura, altura, espaco de cor, extra da cor, bytes da cor, extra da mascara, bytes da mascara}, ou o texto do que faltou.
+/*/
+Static Function JcHtmIpPdf(cPdf)
+
+	Local nI   := At("/Subtype /Image", cPdf)
+	Local nO   := 0
+	Local nB   := 0
+	Local nObj := 0
+	Local aOb  := Nil
+	Local aIm  := Nil
+	Local cSm  := ""
+	Local aMk  := Nil
+	Local aMi  := Nil
+	Local nW   := 0
+	Local nH   := 0
+	Local cLf  := ""
+
+	If nI == 0
+		Return "sem /Subtype /Image em " + cValToChar(Len(cPdf)) + " bytes"
+	EndIf
+	cLf := Left(cPdf, nI)
+	nO  := RAt(" 0 obj", cLf)
+	If nO == 0
+		Return "sem o objeto da imagem"
+	EndIf
+	nB := nO - 1
+	While nB > 0 .And. SubStr(cLf, nB, 1) $ "0123456789"
+		nB--
+	EndDo
+	nObj := Val(SubStr(cLf, nB + 1, nO - nB - 1))
+	aOb  := JcHtmIpOb(cPdf, nObj)
+	If .Not. (ValType(aOb) == "A") .Or. Len(aOb[2]) == 0
+		Return "objeto " + cValToChar(nObj) + " sem fluxo"
+	EndIf
+	nW := Val(JcHtmIpKy(aOb[1], "/Width"))
+	nH := Val(JcHtmIpKy(aOb[1], "/Height"))
+	If nW <= 0 .Or. nH <= 0
+		Return "objeto " + cValToChar(nObj) + " sem largura/altura"
+	EndIf
+	aIm := JcHtmIpIm(aOb, "/DeviceRGB")
+	cSm := JcHtmIpKy(aOb[1], "/SMask")
+	If " 0 R" $ cSm
+		aMk := JcHtmIpOb(cPdf, Val(cSm))
+		If ValType(aMk) == "A" .And. Len(aMk[2]) > 0
+			aMi := JcHtmIpIm(aMk, "/DeviceGray")
+		EndIf
+	EndIf
+	If ValType(aMi) == "A"
+		Return {nW, nH, aIm[1], aIm[2], aIm[3], aMi[2], aMi[3]}
+	EndIf
+
+Return {nW, nH, aIm[1], aIm[2], aIm[3], "", ""}

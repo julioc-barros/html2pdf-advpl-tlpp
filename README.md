@@ -206,7 +206,7 @@ Tudo escrito em ADVPL/TLPP, sem biblioteca externa. A arquitetura completa está
 |---|---|---|
 | AppServer | Protheus 7.00.260324P (release 2610) | Protheus 7.00.240223P |
 | Máquina | Notebook Intel Core i5-13420H, 8 núcleos, 24 GB, SSD, Windows 11 Pro | Servidor de homologação compartilhado |
-| Resultado | os fontes e os exemplos 01 a 07 compilam sem aviso e rodam | Os fontes e os 12 exemplos compilam sem aviso e rodam |
+| Resultado | os fontes e os 12 exemplos compilam sem aviso e rodam | Idem |
 
 Os PDFs dos dois sistemas têm o mesmo texto e o mesmo desenho (exceto a hora impressa no ex01). Tempo de conversão dentro do AppServer, a quente (mediana de 10 execuções):
 
@@ -220,7 +220,7 @@ Os PDFs dos dois sistemas têm o mesmo texto e o mesmo desenho (exceto a hora im
 | ex06 Dossiê juntando 3 PDFs | 5 | 526 ms (392–838) | 540 ms (532–684) |
 | ex07 Carnê, lote de 6 páginas | 6 | 592 ms (546–774) | 680 ms (660–811) |
 
-Os números variam entre rodadas e entre máquinas (no Windows até cerca de 65 %); são ordem de grandeza, não comparação entre sistemas. Os exemplos 09 a 13 só foram executados no Linux (o PDF gerado pelo ADVPL é idêntico, ao pixel, ao do mesmo HTML enviado direto ao motor) e levam cerca de 0,6 a 1,4 s cada, em servidor compartilhado; no Windows ainda não foram rodados. Detalhes, método e como reproduzir com [`tools/medir_exemplos.py`](tools/medir_exemplos.py): [docs/06](docs/06-fidelidade-e-desempenho.md#64-desempenho).
+Os números variam entre rodadas e entre máquinas (no Windows até cerca de 65 %); são ordem de grandeza, não comparação entre sistemas. Os exemplos 09 a 13 rodaram nos dois sistemas e o PDF do Windows é **idêntico, ao pixel, ao do Linux** (e ao do mesmo HTML enviado direto ao motor); levam de 0,6 a 1,8 s cada no Windows e de 0,6 a 1,4 s no Linux (servidor compartilhado), em chamadas seguidas. Detalhes, método e como reproduzir com [`tools/medir_exemplos.py`](tools/medir_exemplos.py): [docs/06](docs/06-fidelidade-e-desempenho.md#64-desempenho).
 
 ## Exemplos prontos
 
@@ -262,7 +262,7 @@ O motor **não é um navegador**. Ele **não executa JavaScript** (só reconhece
 
 ## Requisitos
 
-AppServer Protheus com **TLPP** habilitado. Desenvolvido num AppServer **Linux, build 7.00.240223P**; os fontes e os exemplos também compilam e rodam em AppServer **Windows, build 7.00.260324P**, com PDFs de mesmo texto e desenho que os do Linux (tempos em [docs/06](docs/06-fidelidade-e-desempenho.md#64-desempenho)). Não depende de nenhuma tabela do Protheus: é só processamento de texto e bytes.
+AppServer Protheus com **TLPP** habilitado. Desenvolvido num AppServer **Linux, build 7.00.240223P**; os fontes e os 12 exemplos também compilam e rodam em AppServer **Windows, build 7.00.260324P**, com PDFs de mesmo texto e desenho que os do Linux (tempos em [docs/06](docs/06-fidelidade-e-desempenho.md#64-desempenho)). Não depende de nenhuma tabela do Protheus: é só processamento de texto e bytes.
 
 ## Licença
 

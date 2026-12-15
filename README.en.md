@@ -237,7 +237,7 @@ Full details, parameters and examples in Portuguese: [docs/02-uso.md](docs/02-us
 |---|---|---|
 | AppServer | Protheus 7.00.260324P (release 2610) | Protheus 7.00.240223P |
 | Machine | Intel Core i5-13420H laptop, 8 cores, 24 GB, SSD, Windows 11 Pro | Shared test server |
-| Result | the sources and examples 01 to 07 compile with no warnings and run | The sources and all 12 examples compile with no warnings and run |
+| Result | The sources and all 12 examples compile with no warnings and run | Same |
 
 The PDFs from both systems have the same text and the same drawing (except the time printed in ex01). Conversion time inside the AppServer, warm (median of 10 runs):
 
@@ -251,7 +251,7 @@ The PDFs from both systems have the same text and the same drawing (except the t
 | ex06 Dossier merging 3 PDFs | 5 | 526 ms (392–838) | 540 ms (532–684) |
 | ex07 Payment booklet, 6-page batch | 6 | 592 ms (546–774) | 680 ms (660–811) |
 
-Numbers vary between rounds and machines (up to about 65 % on Windows); treat them as orders of magnitude, not as a Windows-versus-Linux comparison. Examples 09 to 13 have only been run on Linux (the PDF produced by the ADVPL is pixel-identical to the one from the same HTML sent straight to the engine) and take about 0.6 to 1.4 s each on a shared server; they have not been run on Windows yet. Details, method and how to reproduce with [`tools/medir_exemplos.py`](tools/medir_exemplos.py): [docs/06](docs/06-fidelidade-e-desempenho.md#64-desempenho) (Portuguese).
+Numbers vary between rounds and machines (up to about 65 % on Windows); treat them as orders of magnitude, not as a Windows-versus-Linux comparison. Examples 09 to 13 ran on both systems and the Windows PDF is **pixel-identical to the Linux one** (and to the one from the same HTML sent straight to the engine); they take 0.6 to 1.8 s each on Windows and 0.6 to 1.4 s on Linux (shared server), on back-to-back calls. Details, method and how to reproduce with [`tools/medir_exemplos.py`](tools/medir_exemplos.py): [docs/06](docs/06-fidelidade-e-desempenho.md#64-desempenho) (Portuguese).
 
 ## REST security
 
@@ -263,7 +263,7 @@ The engine **is not a browser and does not run JavaScript** (it only recognizes 
 
 ## Requirements
 
-A Protheus AppServer with **TLPP** enabled. Developed on a **Linux AppServer, build 7.00.240223P**; the sources and examples 01 to 07 also compile and run on a **Windows AppServer, build 7.00.260324P**, producing PDFs with the same text and drawing as Linux's (timings in [docs/06](docs/06-fidelidade-e-desempenho.md#64-desempenho), Portuguese). It does not touch any Protheus table: it is plain text and byte processing.
+A Protheus AppServer with **TLPP** enabled. Developed on a **Linux AppServer, build 7.00.240223P**; the sources and all 12 examples also compile and run on a **Windows AppServer, build 7.00.260324P**, producing PDFs with the same text and drawing as Linux's (timings in [docs/06](docs/06-fidelidade-e-desempenho.md#64-desempenho), Portuguese). It does not touch any Protheus table: it is plain text and byte processing.
 
 ## License
 

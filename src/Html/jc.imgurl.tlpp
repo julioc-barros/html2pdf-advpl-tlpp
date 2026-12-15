@@ -208,7 +208,11 @@ Method Resolve( cSrc ) Class ImgRemota
 	EndIf
 	cArq := cSrc
 	If .Not. File(cArq)
-		If File(::cBase + cSrc)
+		// caminho completo do sistema operacional dentro do RootPath (ex.: h:\pasta\protheus_data\spool\x.png): o Protheus abre sem o RootPath
+		cLoc := JcHtmIuRel(cSrc)
+		If .Not. (cLoc == cSrc) .And. File(cLoc)
+			cArq := cLoc
+		ElseIf File(::cBase + cSrc)
 			cArq := ::cBase + cSrc
 		ElseIf File(::cBase + Lower(cSrc))
 			cArq := ::cBase + Lower(cSrc)
@@ -225,6 +229,26 @@ Method Resolve( cSrc ) Class ImgRemota
 	cId := Lower(MD5(cArq + "|" + cValToChar(nSz), 2))
 
 Return ::oPrep:Arquivo(cArq, cId)
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmIuRel
+Tira o RootPath do inicio de um caminho completo do sistema operacional (o Protheus abre o arquivo a partir do RootPath).
+@author Julio | juliocbarros339@gmail.com
+/*/
+Static Function JcHtmIuRel(cArq)
+
+	Local cRaiz := StrTran(GetSrvProfString("RootPath", ""), "\", "/")
+	Local cNor  := StrTran(cArq, "\", "/")
+
+	While Right(cRaiz, 1) == "/"
+		cRaiz := Left(cRaiz, Len(cRaiz) - 1)
+	EndDo
+	If Len(cRaiz) == 0 .Or. .Not. (Lower(Left(cNor, Len(cRaiz) + 1)) == Lower(cRaiz) + "/")
+		Return cArq
+	EndIf
+	cNor := SubStr(cNor, Len(cRaiz) + 1)
+
+Return cNor
 
 //---------------------------------------------------------------------------------------------------------------
 /*/{Protheus.doc} JcHtmIuSz

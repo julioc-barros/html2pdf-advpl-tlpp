@@ -70,11 +70,13 @@ Converte um arquivo HTML (Windows-1252 ou UTF-8; o conversor detecta) em PDF e g
 (logo) sao procuradas na pasta do HTML.
 @param cHtml, character, caminho do .html no servidor (a partir do RootPath, ou completo dentro dele)
 @param cPdf, character, caminho do .pdf a gravar (idem)
+@param cPapel, character, opcional: papel quando o HTML nao tem @page size ("letter", "a4"...); sem ele, A4
+@param lWin, logical, opcional: .T. usa as metricas de Courier New/Consolas do Chrome do Windows (avanco inteiro em pixel, alturas medidas); padrao .F.
 @return character, "" se deu certo; senao a mensagem de erro
 @author Julio | juliocbarros339@gmail.com
 @since 03/12/2026
 /*/
-User Function JcH2pArq(cHtml, cPdf)
+User Function JcH2pArq(cHtml, cPdf, cPapel, lWin)
 
 	Local cTxt  := ""
 	Local cBase := ""
@@ -99,6 +101,12 @@ User Function JcH2pArq(cHtml, cPdf)
 	EndIf
 	Begin Sequence
 		oC   := Conversor():New()
+		If ValType(cPapel) == "C"
+			oC:cPapel := cPapel
+		EndIf
+		If ValType(lWin) == "L"
+			oC:oMet:lWin := lWin
+		EndIf
 		cTxt := oC:Decodifica(cTxt, "auto")
 		aRet := oC:ConverterBytes(cTxt, cBase)
 		cErro := aRet[1]

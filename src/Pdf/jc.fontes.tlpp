@@ -28,11 +28,13 @@ Class Metricas
 	Public Data aDesc As Array
 	Public Data aXt   As Array
 	Public Data aXf   As Array
+	// .T.: metricas do Chrome do Windows para Courier New/Consolas (avanco inteiro em pixel, alturas medidas); .F. (padrao): Chrome do Linux
+	Public Data lWin  As Logical
 
 	Public Method New() Constructor
 	Public Method Face( nFam, lBold, lItalic ) As Numeric
 	Public Method Larg( nFace, nCod ) As Numeric
-	Public Method LargTxt( cTxt, nFace, nPt ) As Numeric
+	Public Method LargTxt( cTxt, nFace, nPt, lNat, lCon ) As Numeric
 	Public Method PtAvanco( nFace, nPt ) As Numeric
 	Public Method Kern( nFace, cA, cB ) As Numeric
 	Public Method Ascen( nFace ) As Numeric
@@ -58,6 +60,7 @@ Method New() Class Metricas
 	Local cW := ""
 	Local aT := {}
 
+	::lWin := .F.
 	::aW := {}
 	For nF := 1 To 12
 		cW := JcHtmWTb(nF)
@@ -159,9 +162,11 @@ Return nPt
 
 //---------------------------------------------------------------------------------------------------------------
 /*/{Protheus.doc} LargTxt
-Largura em pontos de um texto (CP-1252) na face e no tamanho em pontos informados.
+Largura em pontos de um texto (CP-1252) na face e no tamanho em pontos informados. lNat = .T. devolve a largura natural da
+fonte no PDF (sem o avanco inteiro em pixel do Courier New do Chrome no Windows); so o gerador de PDF usa. lCon = .T.: texto da
+fonte monoespacada padrao do Chrome (Consolas no Windows, 1126/2048 em), desenhado com a Courier mas medido como Consolas.
 /*/
-Method LargTxt( cTxt, nFace, nPt ) Class Metricas
+Method LargTxt( cTxt, nFace, nPt, lNat, lCon ) Class Metricas
 
 	Local nI   := 0
 	Local nL   := Len(cTxt)
@@ -175,6 +180,7 @@ Method LargTxt( cTxt, nFace, nPt ) Class Metricas
 	Local nP   := 0
 	Local cK   := ""
 	Local nPm  := 0
+	Local nPx  := 0
 
 	If nL == 0 .Or. nFace < 1 .Or. nFace > Len(::aW)
 		Return 0
@@ -199,6 +205,20 @@ Method LargTxt( cTxt, nFace, nPt ) Class Metricas
 	EndIf
 	// Courier (faces 9 a 12): sem kerning, laco mais curto
 	If nFace >= 9
+		// o Chrome no Windows avanca o Courier New em pixel inteiro (12 px: 7 px em vez de 7,2; medido nos PDFs: 10 px = 6,
+		// 12 px = 7, 13,33 px = 8, 18,67 px = 11)
+		nPx := Round(0.6 * (nPt / 0.75), 0)
+		If ValType(lCon) == "L" .And. lCon
+			nPx := Round(0.54980 * (nPt / 0.75), 0)
+		EndIf
+		If ::lWin .And. .Not. (ValType(lNat) == "L" .And. lNat) .And. nPx >= 1
+			For nI := 1 To nL
+				If Asc(SubStr(cTxt, nI, 1)) >= 32
+					nSom++
+				EndIf
+			Next nI
+			Return nSom * nPx * 0.75
+		EndIf
 		For nI := 1 To nL
 			nC := Asc(SubStr(cTxt, nI, 1))
 			If nC >= 32

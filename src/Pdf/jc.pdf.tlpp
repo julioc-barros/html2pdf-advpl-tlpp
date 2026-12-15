@@ -461,7 +461,7 @@ Texto com a base em (nX, nY), largura nW (para espacamento de letras/palavras), 
 Method Text( nX, nY, nW, nFace, nSz, nClr, nDec, cTxt, nWs, nRot ) Class PdfOut
 
 	Local nA   := JcHtmPdA(nClr)
-	Local nNat := ::oMet:LargTxt(cTxt, nFace, nSz)
+	Local nNat := ::oMet:LargTxt(cTxt, nFace, nSz, .T.)
 	Local cC   := "q "
 	Local nTc  := 0
 
@@ -495,6 +495,14 @@ Method Text( nX, nY, nW, nFace, nSz, nClr, nDec, cTxt, nWs, nRot ) Class PdfOut
 	EndIf
 	If nWs > 0
 		cC += JcHtmPdN(nWs) + " Tw "
+		// Courier New com avanco inteiro em pixel (ou monospace padrao): espaco entre letras para o PDF andar como o layout mediu
+		// (nW e a largura da corrida com o acrescimo nWs de cada espaco, que o Tw ja faz)
+		If ::oMet:lWin .And. nFace >= 9 .And. nFace <= 12
+			nTc := (nW - (nWs * (Len(cTxt) - Len(StrTran(cTxt, " ", "")))) - nNat) / Len(cTxt)
+			If Abs(nTc) > 0.0005
+				cC += JcHtmPdN(nTc) + " Tc "
+			EndIf
+		EndIf
 	ElseIf Abs(nW - nNat) > 0.05 .And. Len(cTxt) > 0
 		nTc := (nW - nNat) / Len(cTxt)
 		cC += JcHtmPdN(nTc) + " Tc "

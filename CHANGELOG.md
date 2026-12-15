@@ -1,5 +1,16 @@
 # Histórico de versões
 
+## 0.3.0 (14/12/2026)
+
+Cinco exemplos novos de "tirar o fôlego" e melhorias do motor trazidas do uso em produção.
+
+- Exemplos novos: `ex09` boleto com Pix (QR Code, ITF de 44 dígitos, DV módulo 10/11 em ADVPL), `ex10` painel executivo (mapa de calor com cores calculadas, KPIs, ranking, metas), `ex11` crachás em lote, `ex12` proposta comercial de 5 páginas e `ex13` etiquetas de expedição 100 x 150 mm. A rota `ex08` agora roda os exemplos 1 a 13 e, com `pdf=1`, devolve o PDF em base64.
+- `U_JcH2pArq` ganhou os parâmetros opcionais `cPapel` (papel quando o HTML não tem `@page size`, ex.: `"letter"`) e `lWin` (métricas de Courier New/Consolas do Chrome do Windows; padrão `.F.`).
+- Palavras coladas por marcas inline (`<b>ab</b>cd`) agora quebram de linha como no Chrome.
+- Imagem por caminho relativo dentro do `RootPath` (ex.: `<img src="logo.png">` com o HTML em outra pasta).
+- Corte à direita (`CortaDir`) quando o papel é menor que o conteúdo.
+- Correção: linhas com CR duplicado em `jc.layout.tlpp`.
+
 ## 0.2.0 (12/12/2026)
 
 Impressão direta na impressora, sem gerar PDF.

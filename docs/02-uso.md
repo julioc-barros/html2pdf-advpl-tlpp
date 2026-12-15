@@ -59,13 +59,15 @@ Sem `@page`, o resultado é **A4 retrato com margens de 1 cm**. Para mudar, use 
 ## 2.2 `U_JcH2pArq` — arquivo HTML → arquivo PDF
 
 ```advpl
-cErro := jc.h2p.U_JcH2pArq(cHtml, cPdf)
+cErro := jc.h2p.U_JcH2pArq(cHtml, cPdf [, cPapel [, lWin]])
 ```
 
 | Parâmetro | Descrição |
 |---|---|
 | `cHtml` | Caminho do `.html` no servidor (relativo ao `RootPath`, ou completo dentro dele) |
 | `cPdf` | Caminho do `.pdf` a gravar |
+| `cPapel` | Opcional. Papel usado quando o HTML não tem `@page size` (`"letter"`, `"a4"`...); sem ele, A4. Conteúdo mais largo que o papel é cortado à direita |
+| `lWin` | Opcional, padrão `.F.`. `.T.` usa as métricas de Courier New/Consolas do **Chrome do Windows** (avanço inteiro em pixel e alturas medidas): use quando o PDF deve ficar igual ao que o Chrome do Windows mostra |
 
 **Retorno:** `""` se deu certo; senão a mensagem de erro. O HTML é lido em blocos (sem o limite de 64 KB do `MemoRead`), a codificação é detectada (`auto`) e as imagens relativas são procuradas **na pasta do próprio HTML**.
 

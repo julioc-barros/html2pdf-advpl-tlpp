@@ -66,6 +66,8 @@ Class Conversor
 	Public Data nImgUrl As Numeric
 	Public Data cImgErr As Character
 	Public Data nImgPrep As Numeric
+	// papel padrao quando o HTML nao tem @page size (ex.: "letter", como o Chrome da Florarte); vazio = A4
+	Public Data cPapel  As Character
 
 	Public Method New() Constructor
 	Public Method Converter( cHtml, cDir, cNome ) As Array
@@ -75,6 +77,7 @@ Class Conversor
 	Public Method CarregaDeja( oCa ) As Numeric
 	Public Method LayoutFit( aRoot, oCa, cBase ) As Numeric
 	Public Method Extent() As Numeric
+	Public Method CortaDir( nLim ) As Numeric
 	Public Method Pagina( oAut ) As Logical
 	Public Method Pagina2( nTotal ) As Array
 	Public Method Pinta( cDir, cNome ) As Logical
@@ -97,6 +100,7 @@ Method New() Class Conversor
 	::oLy    := Nil
 	::aFK    := {}
 	::aFV    := {}
+	::cPapel := ""
 	::nPgW   := 595.276
 	::nPgH   := 841.89
 	::nMt    := 0
@@ -291,6 +295,7 @@ Method LayoutFit( aRoot, oCa, cBase ) Class Conversor
 	Local nTry := 0
 	Local lDo  := .T.
 	Local oAnt := Nil
+	Local nLim := 0
 
 	::nSc := 1
 	While lDo
@@ -332,8 +337,66 @@ Method LayoutFit( aRoot, oCa, cBase ) Class Conversor
 		::nMt1 := nT10 * nK
 		::nMb1 := nB10 * nK
 	EndIf
+	// papel informado por quem chama (modo Chrome do Windows da Florarte): o que passa da area util mesmo depois da reducao
+	// maxima nao e desenhado, como no Chrome (que descarta os caracteres que comecam depois da borda)
+	If nK > 1 .And. .Not. Empty(::cPapel)
+		// as operacoes ficam em coordenadas da area util (origem na margem esquerda), como o Extent
+		nLim := nAv0 * nK
+		If ::Extent() > nLim + 0.5
+			::CortaDir(nLim)
+		EndIf
+	EndIf
 
 Return nH
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} CortaDir
+Tira dos textos (operacao T) os caracteres que comecam depois da borda direita da area util (nLim, no espaco do layout).
+Devolve quantos textos foram cortados.
+@author Julio | juliocbarros339@gmail.com
+/*/
+Method CortaDir( nLim ) Class Conversor
+
+	Local aOps := ::oLy:aOps
+	Local nI   := 0
+	Local nN   := 0
+	Local nCt  := 0
+	Local nCw  := 0
+	Local aOp  := {}
+	Local cTx  := ""
+
+	For nI := 1 To Len(aOps)
+		aOp := aOps[nI]
+		If aOp[OP_TYP] == "T" .And. ValType(aOp[9]) == "C" .And. Len(aOp[9]) > 0 .And. (aOp[OP_X] + aOp[4]) > (nLim + 0.01)
+			cTx := aOp[9]
+			If aOp[5] >= 9 .And. aOp[5] <= 12
+				// Courier/monospace: todos os caracteres tem o mesmo avanco
+				nCw := aOp[4] / Len(cTx)
+				nN  := Int((nLim - aOp[OP_X]) / nCw)
+				If (nLim - aOp[OP_X]) > (nN * nCw) + 0.001
+					nN++
+				EndIf
+			Else
+				nN := Len(cTx)
+				// fica o caractere que comeca antes do limite (o Chrome descarta so os que comecam depois)
+				While nN > 1 .And. (aOp[OP_X] + ::oMet:LargTxt(Left(cTx, nN - 1), aOp[5], aOp[6])) >= nLim
+					nN--
+				EndDo
+			EndIf
+			nN := Max(Min(nN, Len(cTx)), 0)
+			If nN < Len(cTx)
+				If aOp[5] >= 9 .And. aOp[5] <= 12
+					aOp[4] := nCw * nN
+				Else
+					aOp[4] := ::oMet:LargTxt(Left(cTx, nN), aOp[5], aOp[6])
+				EndIf
+				aOp[9] := Left(cTx, nN)
+				nCt++
+			EndIf
+		EndIf
+	Next nI
+
+Return nCt
 
 //---------------------------------------------------------------------------------------------------------------
 /*/{Protheus.doc} Extent
@@ -621,6 +684,15 @@ Method Pagina( oAut ) Class Conversor
 	Local aCtx  := {12, 12, 595.276, 841.89}
 	Local lNome := .F.
 
+	// papel padrao informado por quem chama (o @page size do HTML, se houver, vale mais)
+	If ValType(::cPapel) == "C" .And. .Not. Empty(::cPapel)
+		aPap := JcHtmPtPp(Lower(::cPapel))
+		If ValType(aPap) == "A"
+			nW   := aPap[1]
+			nH   := aPap[2]
+			nCod := aPap[3]
+		EndIf
+	EndIf
 	::lLand := .F.
 	For nI := 1 To Len(aPg)
 		If aPg[nI][1] == "size"

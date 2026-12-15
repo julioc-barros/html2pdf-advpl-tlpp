@@ -2,7 +2,7 @@
 
 Todos os exemplos estão em [`examples/`](../examples), compilam sem aviso e foram executados de verdade num AppServer Protheus; os PDFs resultantes estão em [`examples/output`](../examples/output). **Todos os dados são fictícios.**
 
-Para rodar: compile `ex00_utilitarios.prw` (funções `U_H2PEsc` e `U_H2PSalva`) e os demais; chame `U_H2PEx01()` ... `U_H2PEx07()`. Cada função devolve o caminho do PDF gravado em `/spool/h2p/` e a mensagem de erro em `cErro` (por referência).
+Para rodar: compile `ex00_utilitarios.prw` (funções `U_H2PEsc` e `U_H2PSalva`) e os demais; chame `U_H2PEx01()` ... `U_H2PEx13()` (menos o 8, que é a rota de medição). Cada função devolve o caminho do PDF gravado em `/spool/h2p/` e a mensagem de erro em `cErro` (por referência).
 
 ---
 
@@ -48,6 +48,31 @@ Gera **três** documentos independentes (capa em A4 retrato, corpo de várias p�
 [`ex07_lote_de_paginas.prw`](../examples/ex07_lote_de_paginas.prw) · <img src="img/ex07.png" width="160" align="right">
 
 Seis parcelas de um carnê, **um HTML por página**, montados num array `{nome, html}` e entregues a `U_JcH2pPags`, que converte cada um e junta tudo num único PDF. É o lugar do antigo "um navegador por página + uma ferramenta de junção".
+
+## Exemplo 09 — Boleto bancário com Pix
+[`ex09_boleto_pix.prw`](../examples/ex09_boleto_pix.prw) · <img src="img/ex09.png" width="200" align="right">
+
+Banco fictício ("Banco Exemplo 999"): cartão "Pague com Pix" com degradê e QR Code, recibo do pagador, ficha de compensação em tabela e **código de barras ITF de 44 dígitos**. O fator de vencimento, o dígito verificador módulo 11 do código de barras e o módulo 10 de cada campo da linha digitável são calculados em ADVPL (funções estáticas `H2PBolM10`/`H2PBolM11`). Mostra `JsBarcode` com `format: "ITF"` (quantidade par de dígitos) e `new QRCode(...)`.
+
+## Exemplo 10 — Painel executivo (A4 paisagem)
+[`ex10_painel_executivo.prw`](../examples/ex10_painel_executivo.prw) · <img src="img/ex10.png" width="260" align="right">
+
+Faixa de título com degradê, 4 KPIs com mini gráfico de colunas (cor por variável CSS `--c`), **mapa de calor região × mês com a cor de cada célula calculada em ADVPL**, ranking com barras de degradê, barra de composição empilhada, tabela zebrada e metas com barra de progresso. Nenhuma biblioteca de gráficos e nenhum JavaScript: tudo é `div` com largura em `%`. Troque os arrays por uma consulta e vira o relatório do mês.
+
+## Exemplo 11 — Crachás em lote
+[`ex11_crachas.prw`](../examples/ex11_crachas.prw) · <img src="img/ex11.png" width="200" align="right">
+
+Oito crachás 86 x 54 mm por folha A4 (grade 2 x 4). Cada um tem faixa e avatar com degradê na cor do departamento, iniciais em círculo (`border-radius: 50%`), sombra, **QR Code** e **código de barras ITF** da matrícula. O laço lê um array; com uma consulta ao cadastro, o mesmo código imprime centenas de crachás num job.
+
+## Exemplo 12 — Proposta comercial de 5 páginas
+[`ex12_proposta_comercial.prw`](../examples/ex12_proposta_comercial.prw) · <img src="img/ex12.png" width="420" align="right">
+
+Capa em página inteira com degradê diagonal (`@page { margin: 0 }`), sumário com pontilhado, três quadros de destaque, **tabela de 30 itens que ocupa 2 páginas com cabeçalho repetido e linhas que não se partem**, caixa de total, condições e assinaturas. As seções começam em página nova com `break-before: page`. Com 5 ou 500 itens o documento se ajusta sozinho.
+
+## Exemplo 13 — Etiquetas de expedição 100 x 150 mm
+[`ex13_etiquetas_expedicao.prw`](../examples/ex13_etiquetas_expedicao.prw) · <img src="img/ex13.png" width="320" align="right">
+
+O papel vem do CSS (`@page { size: 100mm 150mm }`) e cada volume ocupa uma página (`break-after: page`): serviço, "VOLUME 1/3", destinatário, CEP e UF em destaque, nota fiscal, rastreio, **ITF** e **QR Code**. É o formato da bobina de impressora térmica.
 
 ---
 

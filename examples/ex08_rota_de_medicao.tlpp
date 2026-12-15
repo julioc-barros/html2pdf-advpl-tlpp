@@ -10,14 +10,14 @@ namespace jc.h2p.exemplo
 
 /*
 	ROTA DE MEDICAO DOS EXEMPLOS (SO PARA TESTES, nunca em producao)
-	GET /jc/h2p/exemplo?n=1..7 roda o exemplo n e devolve {"erro","caminho","ms"}. O "ms" e o tempo, dentro do AppServer,
+	GET /jc/h2p/exemplo?n=1..13 roda o exemplo n (o 8 e esta rota) e devolve {"erro","caminho","ms"}; com &pdf=1 devolve tambem "pdfBase64". O "ms" e o tempo, dentro do AppServer,
 	do exemplo inteiro (montar o HTML, converter e gravar o PDF). Usada por tools/medir_exemplos.py.
 	NAO deixe esta rota num ambiente de producao: ela grava arquivos em /spool/h2p/.
 */
 
 //---------------------------------------------------------------------------------------------------------------
 /*/{Protheus.doc} jcH2pExem
-Roda um dos exemplos (query n=1 a 7) e devolve o tempo gasto.
+Roda um dos exemplos (query n=1 a 13, menos o 8) e devolve o tempo gasto; com pdf=1 devolve o PDF em base64.
 @author Julio | juliocbarros339@gmail.com
 @since 12/12/2026
 /*/
@@ -53,8 +53,18 @@ User Function jcH2pExem()
 				cArq := U_H2PEx06(@cErro)
 			Case nEx == 7
 				cArq := U_H2PEx07(@cErro)
+			Case nEx == 9
+				cArq := U_H2PEx09(@cErro)
+			Case nEx == 10
+				cArq := U_H2PEx10(@cErro)
+			Case nEx == 11
+				cArq := U_H2PEx11(@cErro)
+			Case nEx == 12
+				cArq := U_H2PEx12(@cErro)
+			Case nEx == 13
+				cArq := U_H2PEx13(@cErro)
 			Otherwise
-				cErro := "informe n=1..7"
+				cErro := "informe n=1..7 ou 9..13"
 		EndCase
 		oRet["erro"]    := cErro
 		oRet["caminho"] := cArq
@@ -63,6 +73,9 @@ User Function jcH2pExem()
 			nMs += 86400000
 		EndIf
 		oRet["ms"]      := Round(nMs, 0)
+		If Len(cArq) > 0 .And. ValType(oQry) == "J" .And. oQry:hasProperty("pdf") .And. cValToChar(oQry["pdf"]) == "1"
+			oRet["pdfBase64"] := Encode64(H2PExLe(cArq))
+		EndIf
 	Recover Using oEx
 		oRet["erro"] := "excecao: " + oEx:Description
 	End Sequence
@@ -72,3 +85,32 @@ User Function jcH2pExem()
 	oRest:setResponse(oRet:toJson())
 
 Return .T.
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} H2PExLe
+Le um arquivo binario inteiro (o PDF gerado) para devolver em base64.
+@author Julio | juliocbarros339@gmail.com
+@since 14/12/2026
+/*/
+Static Function H2PExLe(cArq)
+
+	Local nH   := FOpen(cArq, 0)
+	Local cBuf := ""
+	Local cRet := ""
+	Local nLen := 0
+
+	If nH < 0
+		Return ""
+	EndIf
+	nLen := FSeek(nH, 0, 2)
+	FSeek(nH, 0, 0)
+	While Len(cRet) < nLen
+		cBuf := Space(65536)
+		If FRead(nH, @cBuf, 65536) <= 0
+			Exit
+		EndIf
+		cRet += Left(cBuf, Min(65536, nLen - Len(cRet)))
+	EndDo
+	FClose(nH)
+
+Return cRet

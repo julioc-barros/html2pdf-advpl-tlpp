@@ -774,6 +774,9 @@ Method Fnt( oCs ) Class Layout
 	Local lSid  := (ValType(xSid) == "N" .And. xSid > 0)
 	Local aRet  := Nil
 	Local nPx   := 0
+	Local lMono := .F.
+	Local nGap  := 0
+	Local aCm   := Nil
 
 	// cache por estilo compartilhado: a fonte so depende do estilo
 	If lSid
@@ -808,12 +811,24 @@ Method Fnt( oCs ) Class Layout
 	nPx  := Int(((nSz / 0.75) * 64) + 0.001) / 64
 	nAsc := Round((::oMet:Ascen(nFace) * nPx) / 1000, 0) * 0.75
 	nDsc := Round((::oMet:Descen(nFace) * nPx) / 1000, 0) * 0.75
+	nGap := Round(::oMet:Gap(nFace) * nPx, 0) * 0.75
+	// fonte monoespacada padrao (so "monospace", sem nome): no Chrome do Windows e a Consolas, mais estreita que a Courier New
+	lMono := (::oMet:lWin .And. ValType(oCs["mono-def"]) == "L" .And. oCs["mono-def"] .And. nFace >= 9 .And. nFace <= 12)
+	// Courier New e Consolas no Windows: altura e subida inteiras por tamanho (tabela medida no Chrome), sem folga de linha
+	If ::oMet:lWin .And. nFace >= 9 .And. nFace <= 12
+		aCm := JcHtmLvCm(Round(nPx, 0), nFace, lMono)
+		If ValType(aCm) == "A"
+			nAsc := aCm[2] * 0.75
+			nDsc := (aCm[1] - aCm[2]) * 0.75
+			nGap := 0
+		EndIf
+	EndIf
 	If cMd == "m"
 		nLh := oCs["line-height"] * nSz
 	ElseIf cMd == "a"
 		nLh := oCs["line-height"]
 	Else
-		nLh := nAsc + nDsc + (Round(::oMet:Gap(nFace) * nPx, 0) * 0.75)
+		nLh := nAsc + nDsc + nGap
 	EndIf
 	If "underline" $ cDc
 		nDec += 1
@@ -822,12 +837,72 @@ Method Fnt( oCs ) Class Layout
 		nDec += 2
 	EndIf
 
-aRet := {nFace, nH, nPt, nLh, nAsc, nDsc, oCs["color"], nDec, nSz}
+	aRet := {nFace, nH, nPt, nLh, nAsc, nDsc, oCs["color"], nDec, nSz, lMono}
 	If lSid
 		::aFnC[xSid] := aRet
 	EndIf
 
 Return aRet
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvHl
+Meia folga de linha (line-height menos subida e descida, dividido por 2), em pontos. Na Courier New/Consolas (faces 9 a 12) o
+Chrome arredonda a meia folga para baixo, em pixel inteiro (a descida absorve o resto); nas demais fontes vale a divisao exata.
+@author Julio | juliocbarros339@gmail.com
+/*/
+Static Function JcHtmLvHl(nLh, nAsc, nDsc, nFace, lWin)
+
+	Local nHl := (nLh - (nAsc + nDsc)) / 2
+	Local nPx := 0
+	Local nF  := 0
+
+	If lWin .And. nFace >= 9 .And. nFace <= 12
+		// piso (para baixo, tambem no negativo), com folga para o erro de ponto flutuante
+		nPx := (nHl / 0.75) + 0.0001
+		nF  := Int(nPx)
+		If nPx < nF
+			nF--
+		EndIf
+		nHl := nF * 0.75
+	EndIf
+
+Return nHl
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvCm
+Altura da linha ("normal") e subida da Courier New (faces 9 a 12: normal, italico, negrito, negrito italico) ou da Consolas
+(lCon) do Chrome do Windows, em pixels inteiros por tamanho de fonte (medidas no Chrome do Windows; ele arredonda as metricas
+da fonte por tamanho e a Courier New negrito/italico tem altura propria). Devolve {altura, subida}, ou Nil fora de 6 a 40 px
+(o chamador usa a conta por metrica).
+@author Julio | juliocbarros339@gmail.com
+/*/
+Static Function JcHtmLvCm(nPx, nFace, lCon)
+
+	Local aH  := {}
+	Local aA  := {}
+	Local nI  := nPx - 5
+
+	If nI < 1 .Or. nI > 35
+		Return Nil
+	EndIf
+	If lCon
+		aH := {8, 8, 9, 10, 12, 13, 14, 15, 17, 18, 19, 20, 22, 22, 23, 24, 26, 27, 28, 29, 31, 32, 33, 34, 36, 37, 37, 38, 40, 41, 42, 43, 45, 46, 47}
+		aA := {6, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 29, 30, 31, 32, 33, 34, 35, 36, 37}
+	ElseIf nFace == 10
+		aH := {7, 8, 8, 12, 12, 15, 16, 17, 17, 18, 19, 20, 20, 21, 23, 24, 25, 25, 27, 29, 29, 30, 31, 33, 34, 34, 35, 36, 37, 38, 38, 40, 44, 44, 45}
+		aA := {5, 6, 6, 9, 9, 11, 12, 13, 13, 13, 14, 15, 15, 16, 17, 18, 19, 19, 20, 22, 22, 23, 23, 25, 26, 26, 27, 27, 28, 29, 29, 30, 33, 33, 34}
+	ElseIf nFace == 11
+		aH := {7, 8, 11, 12, 13, 14, 16, 16, 16, 17, 18, 20, 21, 22, 23, 23, 25, 27, 27, 29, 30, 31, 31, 33, 34, 34, 36, 37, 37, 40, 41, 41, 43, 46, 46}
+		aA := {5, 6, 8, 9, 10, 11, 12, 12, 12, 12, 13, 15, 16, 16, 17, 17, 18, 20, 20, 21, 22, 23, 23, 24, 25, 25, 26, 27, 27, 29, 30, 30, 32, 34, 34}
+	ElseIf nFace == 12
+		aH := {7, 8, 11, 12, 13, 14, 16, 16, 17, 18, 19, 20, 20, 22, 23, 23, 25, 27, 28, 30, 30, 31, 31, 33, 34, 34, 37, 38, 38, 40, 41, 41, 44, 46, 46}
+		aA := {5, 6, 8, 9, 10, 11, 12, 12, 13, 13, 14, 15, 15, 16, 17, 17, 18, 20, 21, 22, 22, 23, 23, 24, 25, 25, 27, 28, 28, 29, 30, 30, 33, 34, 34}
+	Else
+		aH := {7, 8, 8, 12, 12, 14, 15, 16, 17, 17, 18, 20, 20, 21, 22, 23, 24, 25, 27, 29, 29, 30, 31, 32, 33, 33, 36, 36, 37, 39, 39, 39, 40, 42, 42}
+		aA := {5, 6, 6, 9, 9, 11, 12, 12, 13, 13, 14, 15, 15, 16, 17, 17, 18, 19, 20, 22, 22, 23, 23, 24, 25, 25, 27, 27, 28, 29, 29, 29, 30, 31, 31}
+	EndIf
+
+Return {aH[nI], aA[nI]}
 
 //---------------------------------------------------------------------------------------------------------------
 /*/{Protheus.doc} ShiftOps
@@ -1818,13 +1893,13 @@ Method LBox( aNo, nBx, nBy, nBw, nAvW, aE ) Class Layout
 		aF := ::Fnt(oCs)
 		cMk := oCs["list-style-type"]
 		If cMk == "disc" .Or. cMk == "square"
-			AAdd(::aOps, {"T", nCx - 12, nCy + ((aF[4] - (aF[5] + aF[6])) / 2) + aF[5], 6, aF[1], aF[2], aF[7], 0, Chr(149)})
+			AAdd(::aOps, {"T", nCx - 12, nCy + JcHtmLvHl(aF[4], aF[5], aF[6], aF[1], ::oMet:lWin) + aF[5], 6, aF[1], aF[2], aF[7], 0, Chr(149)})
 		ElseIf cMk == "circle"
-			AAdd(::aOps, {"T", nCx - 12, nCy + ((aF[4] - (aF[5] + aF[6])) / 2) + aF[5], 6, aF[1], aF[2], aF[7], 0, "o"})
+			AAdd(::aOps, {"T", nCx - 12, nCy + JcHtmLvHl(aF[4], aF[5], aF[6], aF[1], ::oMet:lWin) + aF[5], 6, aF[1], aF[2], aF[7], 0, "o"})
 		Else
 			cMk := JcHtmLvLi(Max(nLi, 1), cMk) + "."
-			nMw := ::oMet:LargTxt(cMk, aF[1], aF[9])
-			AAdd(::aOps, {"T", nCx - 4 - nMw, nCy + ((aF[4] - (aF[5] + aF[6])) / 2) + aF[5], nMw, aF[1], aF[2], aF[7], 0, cMk})
+			nMw := ::oMet:LargTxt(cMk, aF[1], aF[9], .F., aF[10])
+			AAdd(::aOps, {"T", nCx - 4 - nMw, nCy + JcHtmLvHl(aF[4], aF[5], aF[6], aF[1], ::oMet:lWin) + aF[5], nMw, aF[1], aF[2], aF[7], 0, cMk})
 		EndIf
 	EndIf
 
@@ -2023,7 +2098,7 @@ Method TxtAtoms( cTxt, oCs, aOut, lInteiro ) Class Layout
 	nLs  := oCs["letter-spacing"]
 	nWs  := oCs["word-spacing"]
 	// o espaco entre palavras tambem recebe o letter-spacing, como no Chrome
-	nSpW := ::oMet:LargTxt(" ", aF[1], aF[9]) + nWs + nLs
+	nSpW := ::oMet:LargTxt(" ", aF[1], aF[9], .F., aF[10]) + nWs + nLs
 	lPre := (cWs == "pre" .Or. cWs == "pre-wrap" .Or. cWs == "pre-line")
 	// espaco preservado leva "P" (nao se junta com o vizinho)
 	If cWs == "pre" .Or. cWs == "pre-wrap"
@@ -2100,7 +2175,7 @@ Atomo de palavra.
 /*/
 Static Function JcHtmLvWd(cW, aF, nLs, oMet)
 
-	Local nW := oMet:LargTxt(cW, aF[1], aF[9]) + (nLs * Len(cW))
+	Local nW := oMet:LargTxt(cW, aF[1], aF[9], .F., aF[10]) + (nLs * Len(cW))
 
 Return {1, cW, nW, aF[1], aF[2], aF[9], aF[7], aF[8], aF[4], aF[5], aF[6], Nil, aF[3]}
 
@@ -2592,7 +2667,7 @@ Return aAnt[AT_KIND] == 2 .And. .Not. (ValType(aAnt[AT_EXT]) == "C") .And. .Not.
 /*/{Protheus.doc} JcHtmLvMk
 Monta uma linha {atomos, largura, ascendente, descendente} (sem espacos no fim) com a regua do bloco (strut).
 /*/
-Static Function JcHtmLvMk(aCur, aStrut)
+Static Function JcHtmLvMk(aCur, aStrut, lWin)
 
 	Local nW  := 0
 	Local nA  := aStrut[1]
@@ -2621,7 +2696,7 @@ Static Function JcHtmLvMk(aCur, aStrut)
 			nA := Max(nA, aA[AT_ASC])
 			nD := Max(nD, aA[AT_DSC])
 		ElseIf aA[AT_KIND] < 5
-			nHl := (aA[AT_LH] - (aA[AT_ASC] + aA[AT_DSC])) / 2
+			nHl := JcHtmLvHl(aA[AT_LH], aA[AT_ASC], aA[AT_DSC], aA[AT_FACE], lWin)
 			nAs := nHl + aA[AT_ASC]
 			nDs := aA[AT_LH] - nAs
 			nA  := Max(nA, nAs)
@@ -2659,6 +2734,26 @@ Static Function JcHtmLvHf(aOut, cPal, aF, nLs, oMet, lInteiro)
 	EndIf
 
 Return Nil
+
+//---------------------------------------------------------------------------------------------------------------
+/*/{Protheus.doc} JcHtmLvQb
+Pode quebrar a linha entre duas palavras coladas (sem espaco)? Sim depois de hifen ou de ? e antes de ( [ { que vem depois de
+pontuacao (as mesmas regras de JcHtmLvPq); fora isso o Chrome nao quebra.
+@author Julio | juliocbarros339@gmail.com
+/*/
+Static Function JcHtmLvQb(cAnt, cProx)
+
+	Local cU := Right(cAnt, 1)
+	Local cP := Left(cProx, 1)
+
+	If cU == "-" .Or. cU == "?"
+		Return .T.
+	EndIf
+	If cP $ "([{" .And. cU $ ";,.:)]}?!|%"
+		Return .T.
+	EndIf
+
+Return .F.
 
 //---------------------------------------------------------------------------------------------------------------
 /*/{Protheus.doc} JcHtmLvPq
@@ -2848,7 +2943,7 @@ Method Lines( aAt, nW, oCs ) Class Layout
 	Local nCurW  := 0
 	Local lCont  := .F.
 	Local aF     := ::Fnt(oCs)
-	Local nHl    := (aF[4] - (aF[5] + aF[6])) / 2
+	Local nHl    := JcHtmLvHl(aF[4], aF[5], aF[6], aF[1], ::oMet:lWin)
 	Local aStrut := {nHl + aF[5], aF[4] - (nHl + aF[5])}
 	Local cWs    := oCs["white-space"]
 	Local lNoWr  := (cWs == "nowrap" .Or. cWs == "pre")
@@ -2860,6 +2955,7 @@ Method Lines( aAt, nW, oCs ) Class Layout
 	Local aVai   := {}
 	Local nK     := 0
 	Local nFim   := 0
+	Local cAnt   := ""
 	Local nSob   := 0
 
 	For nI := 1 To Len(aAt)
@@ -2869,7 +2965,7 @@ Method Lines( aAt, nW, oCs ) Class Layout
 			AAdd(aCur, aA)
 			nCurW += aA[AT_W]
 		ElseIf aA[AT_KIND] == 3
-			AAdd(aLn, JcHtmLvMk(aCur, aStrut))
+			AAdd(aLn, JcHtmLvMk(aCur, aStrut, ::oMet:lWin))
 			// linha encerrada por quebra forcada (5o item): o justify nao a estica
 			AAdd(aLn[Len(aLn)], .T.)
 			aCur  := {}
@@ -2895,11 +2991,21 @@ Method Lines( aAt, nW, oCs ) Class Layout
 			EndIf
 			nFim := 0
 			nK   := nI + 1
+			// palavra colada a outra (sem espaco, com ou sem caixa inline no meio: "<b>texto</b>,") nao se separa dela: o Chrome so quebra
+			// em espaco ou nos pontos de JcHtmLvPq (hifen etc.)
+			cAnt := ""
+			If aA[AT_KIND] == 1
+				cAnt := aA[AT_TXT]
+			EndIf
 			While nK <= Len(aAt)
-				If .Not. (aAt[nK][AT_KIND] == 6)
+				If aAt[nK][AT_KIND] == 6
+					nFim += aAt[nK][AT_W]
+				ElseIf aAt[nK][AT_KIND] == 1 .And. Len(cAnt) > 0 .And. .Not. JcHtmLvQb(cAnt, aAt[nK][AT_TXT])
+					nFim += aAt[nK][AT_W]
+					cAnt := aAt[nK][AT_TXT]
+				Else
 					Exit
 				EndIf
-				nFim += aAt[nK][AT_W]
 				nK++
 			EndDo
 			For nJ := 1 To Len(aPcs)
@@ -2919,7 +3025,7 @@ Method Lines( aAt, nW, oCs ) Class Layout
 						nCurW += aVai[1][AT_W]
 						ASize(aCur, Len(aCur) - 1)
 					EndDo
-					AAdd(aLn, JcHtmLvMk(aCur, aStrut))
+					AAdd(aLn, JcHtmLvMk(aCur, aStrut, ::oMet:lWin))
 					aCur  := aVai
 					lCont := .F.
 				EndIf
@@ -2930,7 +3036,7 @@ Method Lines( aAt, nW, oCs ) Class Layout
 		EndIf
 	Next nI
 	If lCont
-		AAdd(aLn, JcHtmLvMk(aCur, aStrut))
+		AAdd(aLn, JcHtmLvMk(aCur, aStrut, ::oMet:lWin))
 	EndIf
 
 Return aLn

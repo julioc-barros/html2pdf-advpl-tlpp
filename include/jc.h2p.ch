@@ -1,7 +1,7 @@
 /*
 	Html2PDF (ADVPL/TLPP) - conversor de HTML e CSS para PDF 100% em ADVPL/TLPP, sem navegador.
 	Copyright (c) 2026 Julio | juliocbarros339@gmail.com
-	Licenca: MIT com Commons Clause (veja o arquivo LICENSE): uso livre, proibido vender.
+	Licenca: MIT (veja o arquivo LICENSE).
 */
 /*
 	jc.h2p.ch - estruturas do conversor HTML -> PDF em ADVPL/TLPP (namespace jc.h2p).

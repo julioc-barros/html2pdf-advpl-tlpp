@@ -17,7 +17,7 @@ diferenca media absoluta; semelhanca = 1 - 4 x diferenca media. 1,00 = identico;
 E uma medida simples e util para ver regressao, nao uma prova de que "esta igual".
 
 Requisitos: pip install pymupdf pillow numpy
-Autor: Julio | juliocbarros339@gmail.com - Copyright (c) 2026 - licenca MIT + Commons Clause (veja LICENSE)
+Autor: Julio | juliocbarros339@gmail.com - Copyright (c) 2026 - licenca MIT (veja LICENSE)
 """
 import base64, os, re, shutil, ssl, subprocess, sys, tempfile, time, urllib.request
 

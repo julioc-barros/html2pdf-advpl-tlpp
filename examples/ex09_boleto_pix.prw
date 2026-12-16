@@ -1,7 +1,7 @@
 /*
 	Html2PDF (ADVPL/TLPP) - exemplos de uso.
 	Copyright (c) 2026 Julio | juliocbarros339@gmail.com
-	Licenca: MIT com Commons Clause (veja o arquivo LICENSE): uso livre, proibido vender.
+	Licenca: MIT (veja o arquivo LICENSE).
 */
 #include "TOTVS.CH"
 

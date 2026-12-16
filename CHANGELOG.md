@@ -1,5 +1,9 @@
 # Histórico de versões
 
+## Não lançado
+
+- **Licença: de MIT + Commons Clause para MIT puro** (código aberto, aprovado pela OSI; passa a ser permitido vender). Cabeçalhos dos fontes, READMEs, `LICENSE` e `LICENCA.md` atualizados.
+
 ## 0.3.0 (14/12/2026)
 
 Cinco exemplos novos de "tirar o fôlego" e melhorias do motor trazidas do uso em produção.

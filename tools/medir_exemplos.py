@@ -1,6 +1,6 @@
 """Mede o tempo dos 7 exemplos do Html2PDF, rodando-os pela rota GET /jc/h2p/exemplo (examples/ex08_rota_de_medicao.tlpp).
 
-Autor: Julio | juliocbarros339@gmail.com - Copyright (c) 2026 - licenca MIT + Commons Clause (veja LICENSE)
+Autor: Julio | juliocbarros339@gmail.com - Copyright (c) 2026 - licenca MIT (veja LICENSE)
 
 Cada exemplo roda 1 vez "a frio" (a primeira chamada) e N vezes "a quente"; o script imprime frio, mediana, minimo e maximo
 das quentes, em milissegundos, do tempo medido DENTRO do AppServer (campo "ms"), e a mediana da chamada HTTP inteira.

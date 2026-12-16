@@ -1,7 +1,7 @@
 """Gera src/Pdf/jc.fontedeja.tlpp com as 4 faces da DejaVu Sans em base64 (so Windows-1252, sem hinting).
 Uso: python gera_fontedeja.py <pasta com as DejaVuSans*.ttf originais>   (precisa de fonttools: pip install fonttools)
 A DejaVu tem licenca livre (Bitstream Vera) que permite embutir e redistribuir.
-Autor: Julio | juliocbarros339@gmail.com - licenca MIT + Commons Clause (veja LICENSE)"""
+Autor: Julio | juliocbarros339@gmail.com - licenca MIT (veja LICENSE)"""
 import base64, io, os, sys
 from fontTools import subset
 from fontTools.ttLib import TTFont
@@ -30,7 +30,7 @@ def main(pasta):
         linhas = [b64[k:k + 1900] for k in range(0, len(b64), 1900)]
         corpo.append((i, n, len(b64), linhas))
     s = []
-    s.append('/*\n\tHtml2PDF (ADVPL/TLPP) - conversor de HTML e CSS para PDF 100% em ADVPL/TLPP, sem navegador.\n\tCopyright (c) 2026 Julio | juliocbarros339@gmail.com\n\tLicenca: MIT com Commons Clause (veja o arquivo LICENSE): uso livre, proibido vender.\n\tA fonte DejaVu embutida neste arquivo tem licenca propria: veja THIRD-PARTY-NOTICES.md.\n*/\n')
+    s.append('/*\n\tHtml2PDF (ADVPL/TLPP) - conversor de HTML e CSS para PDF 100% em ADVPL/TLPP, sem navegador.\n\tCopyright (c) 2026 Julio | juliocbarros339@gmail.com\n\tLicenca: MIT (veja o arquivo LICENSE).\n\tA fonte DejaVu embutida neste arquivo tem licenca propria: veja THIRD-PARTY-NOTICES.md.\n*/\n')
     s.append('#include "tlpp-core.th"\n\nnamespace jc.h2p\n\n/*\n\tDejaVu Sans (4 faces) EMBUTIDA NO FONTE - conversor HTML -> PDF em ADVPL.\n\n'
              '\tO Chrome do Linux usa a DejaVu Sans para "system-ui". Aqui ela vai dentro do proprio fonte, em base64 (so os caracteres\n'
              '\tWindows-1252, sem hinting: uns 26 KB cada, com os avisos de copyright e licenca da propria fonte mantidos), para nao depender de arquivo no servidor. Gerado por\n'

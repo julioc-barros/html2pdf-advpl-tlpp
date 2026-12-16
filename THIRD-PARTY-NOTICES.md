@@ -10,8 +10,6 @@ O arquivo `src/Pdf/jc.fontedeja.tlpp` contém, codificados em base64, **subconju
 - Licença / license: **Bitstream Vera Fonts Copyright + Arev Fonts Copyright + alterações do DejaVu em domínio público** — texto integral em [`licenses/DejaVu-Fonts-LICENSE.txt`](licenses/DejaVu-Fonts-LICENSE.txt). Essa licença permite uso, cópia, modificação e distribuição, inclusive comercial, desde que o aviso acompanhe as cópias; as fontes podem ser vendidas como parte de um pacote maior, mas não isoladamente.
 - O recorte (subconjunto) foi gerado com a ferramenta `tools/gera_fontedeja.py` a partir dos arquivos originais; os nomes internos das fontes (DejaVu Sans) foram mantidos. Nenhum glifo foi desenhado ou alterado.
 
-A restrição de venda da licença deste projeto (Commons Clause) **não** se aplica à fonte DejaVu: ela segue exclusivamente a licença acima.
-
 ## Métricas de fontes
 
 As larguras de caractere (em 1/1000 de em) usadas para medir texto em Helvetica, Times e Courier, e os pares de *kerning* de Arial e Times, em `src/Pdf/jc.fontes.tlpp`, são **dados métricos** das fontes ArialMT, TimesNewRomanPSMT e CourierNewPSMT; os pares de *kerning* foram lidos da tabela `kern` das fontes Liberation (licença SIL OFL, <https://github.com/liberationfonts/liberation-fonts>), compatíveis em métrica com Arial e Times New Roman. Nenhum arquivo de fonte desses é distribuído aqui, apenas números de largura.

@@ -1,6 +1,6 @@
 # Contribuindo
 
-Contribuições são bem-vindas e são aceitas sob a mesma licença do projeto (MIT + Commons Clause, veja [LICENSE](LICENSE)). Ao enviar um *pull request* você declara que (1) tem o direito de fazê-lo e (2) **concede ao autor do projeto o direito de manter e de relicenciar a sua contribuição junto com o restante do código** (por exemplo, para mudar a licença do projeto no futuro). Os nomes dos autores originais e o `@author` dos arquivos existentes devem ser mantidos.
+Contribuições são bem-vindas e são aceitas sob a mesma licença do projeto (MIT, veja [LICENSE](LICENSE)). Ao enviar um *pull request* você declara que (1) tem o direito de fazê-lo e (2) **concede ao autor do projeto o direito de manter e de relicenciar a sua contribuição junto com o restante do código** (por exemplo, para mudar a licença do projeto no futuro). Os nomes dos autores originais e o `@author` dos arquivos existentes devem ser mantidos.
 
 ## Antes de enviar
 

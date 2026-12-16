@@ -24,7 +24,7 @@ cPdf := jc.h2p.U_JcH2pMem(cHtml, @cErro)      // HTML (string)  ->  PDF (bytes),
 
 *Every PDF above comes out of the examples in this repository ([`examples/`](examples), ready-made PDFs in [`examples/output`](examples/output)), with entirely fictitious data.*
 
-> Author: **Julio** · juliocbarros339@gmail.com · license **MIT + Commons Clause** (free to use, **not for sale**) — see [LICENSE](LICENSE).
+> Author: **Julio** · juliocbarros339@gmail.com · license **MIT** — see [LICENSE](LICENSE).
 
 ---
 
@@ -267,7 +267,7 @@ A Protheus AppServer with **TLPP** enabled. Developed on a **Linux AppServer, bu
 
 ## License
 
-[MIT + Commons Clause](LICENSE): **anyone may use, study and modify it for free; nobody may sell it** (nor hosting or support whose value is Html2PDF itself). A plain-language summary (Portuguese) is in [LICENCA.md](LICENCA.md). The embedded DejaVu font keeps its own license ([THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)). Note: because it restricts selling, the license is **not "open source"** by the OSI definition — this project is *source-available*.
+[MIT](LICENSE): open source. Anyone may use, study, modify, redistribute and sell it, keeping the copyright notice. A plain-language summary (Portuguese) is in [LICENCA.md](LICENCA.md). The embedded DejaVu font keeps its own license ([THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)). Up to 0.3.0 the project used MIT + Commons Clause; it is now plain MIT.
 
 ## Trademarks
 
